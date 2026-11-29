@@ -71,8 +71,10 @@ import androidx.activity.ComponentActivity;
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.core.util.Consumer;
 import androidx.lifecycle.ViewModelProvider;
 import androidx.lifecycle.ViewModelStoreOwner;
+import androidx.savedstate.SavedStateRegistry;
 
 import com.movtery.zalithlauncher.game.account.Account;
 import com.movtery.zalithlauncher.game.account.AccountUtilsKt;
@@ -90,7 +92,9 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import kotlin.reflect.KClass;
 
@@ -101,6 +105,9 @@ public final class NovaModMenu {
     private static final String KEY_SHOW_PILL = "show_floating_button";
     private static final String KEY_LAUNCH_COUNT = "launch_count";
     private static final String KEY_USER_TRACKS = "user_tracks";
+    /** Extra MainActivity reads to import a modpack/controls file (SplashActivity.EXTRA_IMPORT_TYPE upstream). */
+    private static final String EXTRA_IMPORT_TYPE = "EXTRA_IMPORT_TYPE";
+    private static final String STATE_KEY = "nova_dashboard";
     private static final String UPSTREAM_URL = "https://github.com/ZalithLauncher/ZalithLauncher2";
     private static final String LICENSE_URL = "https://www.gnu.org/licenses/gpl-3.0.html";
 
@@ -175,6 +182,10 @@ public final class NovaModMenu {
         private ActivityResultLauncher<String[]> pickMusic;
         private Application.ActivityLifecycleCallbacks lifecycle;
         private final Runnable musicListener = this::refreshMusicViews;
+        private final Consumer<Intent> newIntentListener = this::onNewIntent;
+        private Dialog versionDialog;
+        private boolean disposed = false;
+        private boolean paused = false;
 
         static final int PAGE_HOME = 0, PAGE_MUSIC = 1, PAGE_ABOUT = 2;
 
@@ -198,8 +209,20 @@ public final class NovaModMenu {
         }
 
         void install() {
-            int launches = prefs.getInt(KEY_LAUNCH_COUNT, 0) + 1;
-            prefs.edit().putInt(KEY_LAUNCH_COUNT, launches).apply();
+            // Restored after an activity recreate (uiMode/locale/density change, process death):
+            // keep the dashboard as the user left it instead of counting a new launch.
+            SavedStateRegistry registry = activity.getSavedStateRegistry();
+            final Bundle restored = registry.consumeRestoredStateForKey(STATE_KEY);
+            registry.registerSavedStateProvider(STATE_KEY, this::saveState);
+
+            int launches = prefs.getInt(KEY_LAUNCH_COUNT, 0);
+            if (restored == null) {
+                launches++;
+                prefs.edit().putInt(KEY_LAUNCH_COUNT, launches).apply();
+            } else {
+                currentPage = restored.getInt("page", PAGE_HOME);
+                if (currentPage < PAGE_HOME || currentPage > PAGE_ABOUT) currentPage = PAGE_HOME;
+            }
 
             Music.init(activity.getApplicationContext());
 
@@ -209,13 +232,19 @@ public final class NovaModMenu {
                     this::onMusicPicked);
 
             registerLifecycle();
+            activity.addOnNewIntentListener(newIntentListener);
 
             // Let upstream finish setContent first, then layer on top of it.
-            final boolean showNow = shouldShowOnStart(launches);
+            final boolean showNow = restored != null
+                    ? restored.getBoolean("visible", false)
+                    : shouldShowOnStart(launches);
+            final boolean fromPill = restored != null && restored.getBoolean("fromPill", false);
             activity.getWindow().getDecorView().post(() -> {
+                // The activity may already be gone (finished inside onCreate) by the time this runs.
+                if (disposed || activity.isFinishing()) return;
                 try {
                     build();
-                    if (showNow) show(false); else updatePill();
+                    if (showNow) show(fromPill); else updatePill();
                 } catch (Throwable t) {
                     Log.e(TAG, "Failed to build the Nova dashboard", t);
                 }
@@ -230,10 +259,26 @@ public final class NovaModMenu {
         private boolean shouldShowOnStart(int launches) {
             if (!prefs.getBoolean(KEY_SHOW_ON_START, true)) return false;
             if (launches < 2) return false;
-            Intent i = activity.getIntent();
-            if (i != null && (Intent.ACTION_VIEW.equals(i.getAction())
-                    || Intent.ACTION_SEND.equals(i.getAction()))) return false;
-            return true;
+            // Imports reach MainActivity as an extra set by SplashActivity, not as VIEW/SEND
+            // (attach runs before MainActivity consumes and removes the extra).
+            return !isImportIntent(activity.getIntent());
+        }
+
+        private static boolean isImportIntent(Intent i) {
+            return i != null && i.hasExtra(EXTRA_IMPORT_TYPE);
+        }
+
+        /** MainActivity is singleTop: an import can also arrive via onNewIntent. Don't cover its dialogs. */
+        private void onNewIntent(Intent intent) {
+            if (visible && isImportIntent(intent)) hide();
+        }
+
+        private Bundle saveState() {
+            Bundle b = new Bundle();
+            b.putBoolean("visible", visible);
+            b.putBoolean("fromPill", openedFromPill);
+            b.putInt("page", currentPage);
+            return b;
         }
 
         private void registerLifecycle() {
@@ -241,11 +286,19 @@ public final class NovaModMenu {
                 @Override public void onActivityCreated(Activity a, Bundle b) {}
                 @Override public void onActivityStarted(Activity a) {}
                 @Override public void onActivityResumed(Activity a) {
-                    if (a == activity && visible) refreshState();
+                    if (a != activity) return;
+                    paused = false;
+                    if (visible) {
+                        refreshState();
+                        schedulePoll();
+                    }
                 }
                 @Override public void onActivityPaused(Activity a) {
                     // Covers launching the game (VMActivity) and leaving the app.
-                    if (a == activity) Music.pause();
+                    if (a != activity) return;
+                    paused = true;
+                    handler.removeCallbacks(poll);
+                    Music.pause();
                 }
                 @Override public void onActivityStopped(Activity a) {}
                 @Override public void onActivitySaveInstanceState(Activity a, Bundle b) {}
@@ -257,18 +310,31 @@ public final class NovaModMenu {
         }
 
         private void dispose() {
+            if (disposed) return;
+            disposed = true;
             handler.removeCallbacksAndMessages(null);
             Music.removeListener(musicListener);
+            if (versionDialog != null) {
+                try { versionDialog.dismiss(); } catch (Throwable ignored) {}
+                versionDialog = null;
+            }
             if (pickMusic != null) pickMusic.unregister();
             backCallback.remove();
+            activity.removeOnNewIntentListener(newIntentListener);
+            try {
+                activity.getSavedStateRegistry().unregisterSavedStateProvider(STATE_KEY);
+            } catch (Throwable ignored) {}
             if (lifecycle != null) activity.getApplication().unregisterActivityLifecycleCallbacks(lifecycle);
+            // The player is process-wide so it survives a recreate; free it when the launcher
+            // really goes away.
+            if (activity.isFinishing() && !activity.isChangingConfigurations()) Music.shutdown();
         }
 
         // ------------------------------------------------------------------
         // Visibility
         // ------------------------------------------------------------------
         void show(boolean fromPill) {
-            if (root == null) return;
+            if (root == null || disposed) return;
             openedFromPill = fromPill;
             visible = true;
             refreshState();
@@ -282,6 +348,7 @@ public final class NovaModMenu {
             activity.getOnBackPressedDispatcher().addCallback(activity, backCallback);
             backCallback.setEnabled(true);
             updatePill();
+            if (npViz != null) npViz.invalidate();
             schedulePoll();
         }
 
@@ -305,12 +372,12 @@ public final class NovaModMenu {
         /** Upstream loads versions/accounts asynchronously; poll cheaply while visible. */
         private void schedulePoll() {
             handler.removeCallbacks(poll);
-            handler.postDelayed(poll, 1500);
+            if (!paused) handler.postDelayed(poll, 1500);
         }
 
         private final Runnable poll = new Runnable() {
             @Override public void run() {
-                if (!visible) return;
+                if (!visible || paused || disposed) return;
                 refreshState();
                 handler.postDelayed(this, 1500);
             }
@@ -319,6 +386,7 @@ public final class NovaModMenu {
         // ------------------------------------------------------------------
         // Build
         // ------------------------------------------------------------------
+        @SuppressWarnings("deprecation") // getSystemWindowInset*() only on API < 30
         private void build() {
             ViewGroup content = activity.findViewById(android.R.id.content);
             if (content == null) throw new IllegalStateException("no android.R.id.content");
@@ -372,6 +440,7 @@ public final class NovaModMenu {
         }
 
         private void onRootWidthChanged(int widthPx) {
+            if (disposed) return;
             boolean nowCompact = widthPx / activity.getResources().getDisplayMetrics().density < 760;
             if (compact == null || compact != nowCompact) {
                 compact = nowCompact;
@@ -609,7 +678,7 @@ public final class NovaModMenu {
             words.addView(d);
             n.addView(words, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             n.addView(space(12, 0));
-            n.addView(button("Sign in", true, this::openAccounts));
+            n.addView(button("Sign in", true, this::openMicrosoftLogin));
             LinearLayout wrap = vCol();
             wrap.addView(n);
             wrap.addView(space(0, 16));
@@ -796,9 +865,17 @@ public final class NovaModMenu {
 
         private void onMusicPicked(List<Uri> uris) {
             if (uris == null || uris.isEmpty()) return;
-            StringBuilder sb = new StringBuilder(prefs.getString(KEY_USER_TRACKS, ""));
+            String existing = prefs.getString(KEY_USER_TRACKS, "");
+            StringBuilder sb = new StringBuilder(existing);
+            Set<String> known = new HashSet<>();
+            for (String line : existing.split("\n")) {
+                int tab = line.indexOf('\t');
+                if (tab > 0) known.add(line.substring(0, tab));
+            }
             int added = 0;
             for (Uri u : uris) {
+                // Skip files already in the list (removing one copy would drop both).
+                if (u == null || !known.add(u.toString())) continue;
                 try {
                     activity.getContentResolver().takePersistableUriPermission(u,
                             Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -808,6 +885,10 @@ public final class NovaModMenu {
                 String name = displayName(u);
                 sb.append(u.toString()).append('\t').append(name.replace('\t', ' ').replace('\n', ' ')).append('\n');
                 added++;
+            }
+            if (added == 0) {
+                toast("Already in your music");
+                return;
             }
             prefs.edit().putString(KEY_USER_TRACKS, sb.toString()).apply();
             Music.invalidate();
@@ -1090,6 +1171,12 @@ public final class NovaModMenu {
                     new NormalNavKey.AccountManager(FirstLoginMenu.NONE), false));
         }
 
+        /** Upstream's account screen with its Microsoft login menu open. */
+        private void openMicrosoftLogin() {
+            navigate(() -> nav().getMainScreen().navigateTo(
+                    new NormalNavKey.AccountManager(FirstLoginMenu.MICROSOFT), false));
+        }
+
         private void openVersions() {
             navigate(() -> nav().getMainScreen().navigateTo(NormalNavKey.VersionsManager.INSTANCE, false));
         }
@@ -1131,7 +1218,11 @@ public final class NovaModMenu {
                 openVersions();
                 return;
             }
+            if (disposed || activity.isFinishing()) return;
+            if (versionDialog != null) versionDialog.dismiss();
             final Dialog d = new Dialog(activity);
+            versionDialog = d;
+            d.setOnDismissListener(x -> { if (versionDialog == d) versionDialog = null; });
             d.requestWindowFeature(Window.FEATURE_NO_TITLE);
             LinearLayout box = vCol();
             box.setBackground(card(SURFACE, R_CARD));
@@ -1341,8 +1432,11 @@ public final class NovaModMenu {
 
         private static Context app;
         private static MediaPlayer player;
+        private static boolean prepared = false;     // player finished prepareAsync
+        private static boolean startWhenPrepared = false;
         private static List<Track> cache;
         private static int index = 0;
+        private static String currentKey;            // identity of the track at `index`
         private static boolean playing = false;
         private static AudioFocusRequest focusRequest;
         private static final List<Runnable> listeners = new ArrayList<>();
@@ -1350,7 +1444,7 @@ public final class NovaModMenu {
         static void init(Context c) { if (app == null) app = c.getApplicationContext(); }
         static void addListener(Runnable r) { if (!listeners.contains(r)) listeners.add(r); }
         static void removeListener(Runnable r) { listeners.remove(r); }
-        static boolean isPlaying() { return playing; }
+        static boolean isPlaying() { return playing || (player != null && startWhenPrepared); }
         static int currentIndex() { return index; }
         static void invalidate() { cache = null; }
 
@@ -1379,8 +1473,24 @@ public final class NovaModMenu {
                 out.add(new Track(line.substring(tab + 1), "Your file", null, Uri.parse(line.substring(0, tab))));
             }
             cache = out;
-            if (index >= out.size()) index = 0;
+            // Keep `index` on the same track when the list changes (e.g. a file above it was removed).
+            int found = -1;
+            if (currentKey != null) {
+                for (int i = 0; i < out.size(); i++) {
+                    if (currentKey.equals(key(out.get(i)))) { found = i; break; }
+                }
+            }
+            if (found >= 0) {
+                index = found;
+            } else {
+                if (index >= out.size()) index = 0;
+                currentKey = out.isEmpty() ? null : key(out.get(index));
+            }
             return out;
+        }
+
+        private static String key(Track t) {
+            return t.asset != null ? "asset:" + t.asset : "uri:" + t.uri;
         }
 
         static Track current(Context c, SharedPreferences prefs) {
@@ -1389,7 +1499,7 @@ public final class NovaModMenu {
         }
 
         static void toggle() {
-            if (playing) pause();
+            if (isPlaying()) pause();
             else if (player != null) resume();
             else play(index);
         }
@@ -1407,10 +1517,16 @@ public final class NovaModMenu {
             if (list.isEmpty()) return;
             index = Math.max(0, Math.min(i, list.size() - 1));
             Track t = list.get(index);
+            currentKey = key(t);
             release();
-            if (!requestFocus()) return;
+            if (!requestFocus()) {
+                notifyListeners();
+                return;
+            }
             MediaPlayer mp = new MediaPlayer();
             player = mp;
+            prepared = false;
+            startWhenPrepared = true;
             try {
                 mp.setAudioAttributes(new AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -1425,6 +1541,10 @@ public final class NovaModMenu {
                 }
                 mp.setOnPreparedListener(p -> {
                     if (player != p) return;
+                    prepared = true;
+                    // Paused (or the game started) while preparing: stay paused.
+                    if (!startWhenPrepared) return;
+                    startWhenPrepared = false;
                     p.start();
                     playing = true;
                     notifyListeners();
@@ -1449,17 +1569,25 @@ public final class NovaModMenu {
         }
 
         static void pause() {
+            boolean changed = isPlaying();
+            startWhenPrepared = false;
             if (player != null && playing) {
                 try { player.pause(); } catch (Throwable ignored) {}
             }
-            boolean changed = playing;
             playing = false;
+            abandonFocus();
             if (changed) notifyListeners();
         }
 
         static void resume() {
             if (player == null) { play(index); return; }
-            if (!requestFocus()) return;
+            if (!requestFocus()) { notifyListeners(); return; }
+            if (!prepared) {
+                // Still preparing: start as soon as it is ready.
+                startWhenPrepared = true;
+                notifyListeners();
+                return;
+            }
             try {
                 player.start();
                 playing = true;
@@ -1470,11 +1598,18 @@ public final class NovaModMenu {
             notifyListeners();
         }
 
+        /** Frees the player and audio focus (the launcher is finishing). */
+        static void shutdown() {
+            release();
+            notifyListeners();
+        }
+
         static void stopIfPlaying(Track t) {
             Track cur = cache != null && index < cache.size() ? cache.get(index) : null;
             if (cur != null && cur.uri != null && cur.uri.equals(t.uri)) {
                 release();
                 index = 0;
+                currentKey = null;
                 notifyListeners();
             }
         }
@@ -1484,7 +1619,10 @@ public final class NovaModMenu {
                 try { player.release(); } catch (Throwable ignored) {}
             }
             player = null;
+            prepared = false;
+            startWhenPrepared = false;
             playing = false;
+            abandonFocus();
         }
 
         private static boolean requestFocus() {
@@ -1496,12 +1634,19 @@ public final class NovaModMenu {
                                 .setUsage(AudioAttributes.USAGE_MEDIA)
                                 .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                                 .build())
+                        // Deliver focus changes on the main thread: pause() touches the player and UI.
                         .setOnAudioFocusChangeListener(change -> {
                             if (change <= 0) pause();
-                        })
+                        }, new Handler(Looper.getMainLooper()))
                         .build();
             }
             return am.requestAudioFocus(focusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+        }
+
+        private static void abandonFocus() {
+            if (app == null || focusRequest == null) return;
+            AudioManager am = (AudioManager) app.getSystemService(Context.AUDIO_SERVICE);
+            if (am != null) am.abandonAudioFocusRequest(focusRequest);
         }
     }
 
@@ -1592,7 +1737,7 @@ public final class NovaModMenu {
             for (int i = 0; i < 6; i++) {
                 float t = i / 5f;
                 ribbon.setStrokeWidth((10 - i * 1.2f) * density);
-                int a = (int) (90 - i * 12);
+                int a = 90 - i * 12;
                 ribbon.setShader(new LinearGradient(w * 0.35f, 0, w, h,
                         new int[]{(a << 24) | 0xFF7A59, ((a / 3) << 24) | 0xFF7A59}, null, Shader.TileMode.CLAMP));
                 path.reset();
@@ -1622,6 +1767,13 @@ public final class NovaModMenu {
         void setPlaying(boolean on) {
             playing = on;
             invalidate();
+        }
+
+        @Override
+        public void onVisibilityAggregated(boolean isVisible) {
+            super.onVisibilityAggregated(isVisible);
+            // The animation loop stops while hidden; restart it when shown again.
+            if (isVisible) invalidate();
         }
 
         @Override

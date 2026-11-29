@@ -310,7 +310,7 @@ def patch_dashboard():
     # Insert right after super.onCreate(...) inside MainActivity.onCreate.
     sub_once(
         MAIN_ACTIVITY,
-        r"(override fun onCreate\(savedInstanceState: Bundle\?\) \{\n(\s*)super\.onCreate\(savedInstanceState\)\n)",
+        r"(override fun onCreate\(savedInstanceState: Bundle\?\) \{\n([ \t]*)super\.onCreate\(savedInstanceState\)\n)",
         r"\1\2// NovaLauncher home dashboard (overlay; upstream navigation untouched)\n\2" + HOOK + "\n",
         done_marker=HOOK,
         desc="MainActivity.onCreate hook",
@@ -353,6 +353,16 @@ def patch_dashboard():
         for n in needles:
             if n not in text:
                 raise PatchError(f"upstream API changed: '{n}' not found in {path}")
+
+    # The dashboard skips itself for file imports by reading this intent extra in attach(),
+    # which only works while the hook runs before MainActivity consumes (and removes) it.
+    splash = os.path.join(JAVA_PKG_DIR, "ui", "activities", "SplashActivity.kt")
+    if not re.search(r'const val EXTRA_IMPORT_TYPE\s*=\s*"EXTRA_IMPORT_TYPE"', read(splash)):
+        raise PatchError(f"upstream API changed: EXTRA_IMPORT_TYPE constant not found in {splash}")
+    main = read(MAIN_ACTIVITY)
+    consume = "handleImportIfNeeded(intent)"
+    if consume not in main or main.index(HOOK) > main.index(consume):
+        raise PatchError(f"MainActivity: dashboard hook must run before {consume}")
     info("upstream APIs used by the dashboard are present")
 
 
