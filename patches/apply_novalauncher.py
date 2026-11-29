@@ -1,442 +1,372 @@
+#!/usr/bin/env python3
+"""
+NovaLauncher patcher for ZalithLauncher2.
+
+Run from the root of a ZalithLauncher2 checkout:
+
+    python3 ../patches/apply_novalauncher.py
+
+What it does (and nothing else):
+  1. Rebrands the app (name, identifier, application id) through upstream's
+     own gradle.properties / build.gradle.kts knobs.
+  2. Replaces the adaptive launcher icon with the NovaLauncher orb.
+  3. Generates a few ORIGINAL beats with ffmpeg and bundles them as assets
+     for the dashboard music player (no third-party / copyrighted audio).
+  4. Copies the NovaLauncher dashboard (NovaModMenu.java) into the app module.
+  5. Hooks the dashboard into MainActivity.onCreate.
+
+It deliberately does NOT touch accounts, Microsoft sign-in, ownership checks,
+demo mode, or anything under game/account. Upstream behaviour is kept as is.
+
+Every patch is strict: if its target text is not found exactly as expected,
+the script prints what it was looking for and exits non-zero, so CI fails
+loudly instead of silently producing an unpatched build. Patches are
+idempotent: re-running the script on an already-patched tree is a no-op.
+"""
+
 import os
 import re
-import math
-import json
-import zlib
-import struct
+import shutil
 import subprocess
-import urllib.request
+import sys
 
-# =========================================================================
-# 1. PATCH GRADLE SDK 36, DISABLE CheckAarMetadataTask & MP3 COMPRESSION
-# =========================================================================
-for root, _, files in os.walk("."):
-    for f in files:
-        if f in ("build.gradle", "build.gradle.kts"):
-            p = os.path.join(root, f)
-            with open(p, "r", encoding="utf-8", errors="ignore") as fp:
-                txt = fp.read()
-            txt = re.sub(r"compileSdk\s*=\s*37", "compileSdk = 36", txt)
-            txt = re.sub(r"compileSdkVersion\s+37", "compileSdkVersion 36", txt)
-            txt = re.sub(r"targetSdk\s*=\s*37", "targetSdk = 36", txt)
-            txt = re.sub(r"targetSdkVersion\s+37", "targetSdkVersion 36", txt)
-            txt = re.sub(
-                r'resValue\s*\(\s*"string"\s*,\s*"app_name"\s*,\s*"[^"]*"\s*\)',
-                'resValue("string", "app_name", "NovaLauncher")',
-                txt,
-            )
-            if "app_pojavlauncher" in p and "AarMetadata" not in txt:
-                txt += (
-                    "\n\nandroid {\n"
-                    "    aaptOptions {\n"
-                    '        noCompress "mp3", "wav", "ogg"\n'
-                    "    }\n"
-                    "}\n"
-                    "tasks.configureEach { task ->\n"
-                    '    if (task.name.contains("AarMetadata")) {\n'
-                    "        task.enabled = false\n"
-                    "    }\n"
-                    "}\n"
-                )
-            with open(p, "w", encoding="utf-8") as fp:
-                fp.write(txt)
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+APP_NAME = "NovaLauncher"          # user-visible app label
+APP_IDENTIFIER = "NovaLauncher"    # used in APK file names / clip labels
+APP_SHORT_NAME = "NOVA"
+APPLICATION_ID = "com.novalauncher.app"  # distinct id: installs next to upstream
+
+MODULE = "ZalithLauncher"
+SRC_MAIN = os.path.join(MODULE, "src", "main")
+RES = os.path.join(SRC_MAIN, "res")
+ASSETS = os.path.join(SRC_MAIN, "assets")
+JAVA_PKG_DIR = os.path.join(SRC_MAIN, "java", "com", "movtery", "zalithlauncher")
+NOVA_PKG_DIR = os.path.join(JAVA_PKG_DIR, "nova")
+MAIN_ACTIVITY = os.path.join(JAVA_PKG_DIR, "ui", "activities", "MainActivity.kt")
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+NOVA_JAVA_SRC = os.path.join(HERE, "NovaModMenu.java")
+
+ACCENT = "#FF7A59"       # Nova coral, the single accent colour
+ICON_BG = "#14151A"      # dark icon background
 
 
-# =========================================================================
-# 2. GENERATE SENSE PEACH/CORAL ORB APP LOGO PNG SAFELY
-# =========================================================================
-def make_sense_orb_icon_png(size):
-    raw_rows = []
-    cx = (size - 1) / 2.0
-    cy = (size - 1) / 2.0
-    r_max = size / 2.0
-    for y in range(size):
-        row = bytearray([0])
-        for x in range(size):
-            dx = (x - cx) / r_max
-            dy = (y - cy) / r_max
-            sdist = (abs(dx) ** 4 + abs(dy) ** 4) ** 0.25
-            if sdist > 0.95:
-                row.extend((0, 0, 0, 0))
-                continue
-            r, g, b = 246.0, 240.0, 248.0
-            dist = math.hypot(dx, dy)
-            if dist < 0.62:
-                nx = (dx + 0.18) / 0.62
-                ny = (dy + 0.18) / 0.62
-                highlight = max(0.0, 1.0 - math.hypot(nx, ny))
-                edge = dist / 0.62
-                r = 255.0 * (0.88 + 0.12 * highlight)
-                g = 115.0 + 115.0 * highlight - 25.0 * edge
-                b = 95.0 + 120.0 * highlight + 30.0 * (edge ** 2)
-            elif dist < 0.72:
-                fade = (0.72 - dist) / 0.10
-                r = 246.0 - 12.0 * fade
-                g = 240.0 - 38.0 * fade
-                b = 248.0 - 35.0 * fade
-            row.extend(
-                (
-                    min(255, max(0, int(r))),
-                    min(255, max(0, int(g))),
-                    min(255, max(0, int(b))),
-                    255,
-                )
-            )
-        raw_rows.append(bytes(row))
-    raw_data = b"".join(raw_rows)
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+class PatchError(Exception):
+    pass
 
-    def chunk(ctype, data):
-        return (
-            struct.pack(">I", len(data))
-            + ctype
-            + data
-            + struct.pack(">I", zlib.crc32(ctype + data) & 0xFFFFFFFF)
+
+def fail(msg):
+    print(f"\n[nova] PATCH FAILED: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def info(msg):
+    print(f"[nova] {msg}")
+
+
+def read(path):
+    if not os.path.isfile(path):
+        raise PatchError(f"expected file not found: {path}")
+    with open(path, "r", encoding="utf-8") as fp:
+        return fp.read()
+
+
+def write(path, text):
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as fp:
+        fp.write(text)
+
+
+def sub_once(path, pattern, repl, *, done_marker=None, flags=re.MULTILINE, desc=""):
+    """Replace exactly one regex match in `path`.
+
+    If `done_marker` (a plain string) is already present, the patch is
+    considered applied and nothing happens. Otherwise the pattern must match
+    exactly once or the run fails.
+    """
+    text = read(path)
+    if done_marker is not None and done_marker in text:
+        info(f"already applied: {desc or pattern} ({path})")
+        return
+    matches = list(re.finditer(pattern, text, flags))
+    if len(matches) != 1:
+        raise PatchError(
+            f"{desc or 'patch'}: expected exactly 1 match for /{pattern}/ in {path}, "
+            f"found {len(matches)}"
         )
-
-    ihdr = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
-    return (
-        b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", ihdr)
-        + chunk(b"IDAT", zlib.compress(raw_data, 9))
-        + chunk(b"IEND", b"")
-    )
+    new_text = re.sub(pattern, repl, text, count=1, flags=flags)
+    write(path, new_text)
+    info(f"patched: {desc or pattern} ({path})")
 
 
-icon_192 = make_sense_orb_icon_png(192)
-icon_512 = make_sense_orb_icon_png(512)
+# ---------------------------------------------------------------------------
+# 0. Preflight: make sure we are in a ZalithLauncher2 checkout
+# ---------------------------------------------------------------------------
+def preflight():
+    settings = "settings.gradle.kts"
+    if not os.path.isfile(settings):
+        raise PatchError(
+            f"{settings} not found in {os.getcwd()} - run this from the ZalithLauncher2 repo root"
+        )
+    if 'include(":ZalithLauncher")' not in read(settings):
+        raise PatchError('settings.gradle.kts does not include(":ZalithLauncher") - upstream layout changed')
+    for p in (os.path.join(MODULE, "build.gradle.kts"),
+              os.path.join(MODULE, "gradle.properties"),
+              os.path.join(SRC_MAIN, "AndroidManifest.xml"),
+              MAIN_ACTIVITY,
+              NOVA_JAVA_SRC):
+        if not os.path.isfile(p):
+            raise PatchError(f"required file missing: {p}")
+    if not shutil.which("ffmpeg"):
+        raise PatchError("ffmpeg is not installed (needed to generate the original beats)")
+    info("preflight OK: ZalithLauncher2 layout detected")
 
-drawable_dir = "app_pojavlauncher/src/main/res/drawable"
-os.makedirs(drawable_dir, exist_ok=True)
-with open(os.path.join(drawable_dir, "nova_app_logo.png"), "wb") as out:
-    out.write(icon_192)
 
-for root, _, files in os.walk("app_pojavlauncher/src/main/res"):
-    for f in files:
-        fl = f.lower()
-        if fl.endswith(".png") and not fl.endswith(".9.png"):
-            if fl in ("ic_launcher.png", "ic_launcher_round.png", "ic_launcher_foreground.png"):
-                with open(os.path.join(root, f), "wb") as out:
-                    out.write(icon_192)
+# ---------------------------------------------------------------------------
+# 1. Branding through upstream's own build knobs
+# ---------------------------------------------------------------------------
+def patch_branding():
+    props = os.path.join(MODULE, "gradle.properties")
+    sub_once(props, r"^launcher_name=.*$", f"launcher_name={APP_IDENTIFIER}",
+             done_marker=f"launcher_name={APP_IDENTIFIER}\n", desc="launcher_name")
+    sub_once(props, r"^launcher_app_name=.*$", f"launcher_app_name={APP_NAME}",
+             done_marker=f"launcher_app_name={APP_NAME}\n", desc="launcher_app_name")
+    sub_once(props, r"^launcher_short_name=.*$", f"launcher_short_name={APP_SHORT_NAME}",
+             done_marker=f"launcher_short_name={APP_SHORT_NAME}\n", desc="launcher_short_name")
 
-os.makedirs("app_pojavlauncher/src/main/assets", exist_ok=True)
-with open("app_pojavlauncher/src/main/assets/nova_logo.png", "wb") as out:
-    out.write(icon_512)
+    gradle = os.path.join(MODULE, "build.gradle.kts")
+    # Only the applicationId changes; the Kotlin namespace (and therefore every
+    # class name used by JNI) stays com.movtery.zalithlauncher.
+    sub_once(gradle, r"^(\s*)applicationId\s*=\s*zalithPackageName\s*$",
+             rf'\1applicationId = "{APPLICATION_ID}"',
+             done_marker=f'applicationId = "{APPLICATION_ID}"', desc="applicationId")
+
+    manifest = os.path.join(SRC_MAIN, "AndroidManifest.xml")
+    mtxt = read(manifest)
+    if 'android:label="${launcher_name}"' not in mtxt:
+        raise PatchError("AndroidManifest.xml no longer uses ${launcher_name} for the app label")
+    info("manifest label comes from launcher_app_name (no manifest edit needed)")
 
 
-# =========================================================================
-# 3. FETCH REAL PHONK MP3s (SOUNDCLOUD + YT-DLP + FFMPEG MP3 GUARANTEE)
-# =========================================================================
-phonk_dir = "app_pojavlauncher/src/main/assets/nova_phonk"
-os.makedirs(phonk_dir, exist_ok=True)
+# ---------------------------------------------------------------------------
+# 2. Launcher icon: Nova orb (adaptive icon, vector)
+# ---------------------------------------------------------------------------
+ICON_FOREGROUND = f"""<?xml version="1.0" encoding="utf-8"?>
+<!-- NovaLauncher orb (generated by apply_novalauncher.py) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- soft halo -->
+    <path android:pathData="M54,54m-30,0a30,30 0,1 1,60 0a30,30 0,1 1,-60 0">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="radial" android:centerX="54" android:centerY="54"
+                android:gradientRadius="30"
+                android:startColor="#55FF7A59" android:endColor="#00FF7A59" />
+        </aapt:attr>
+    </path>
+    <!-- orb -->
+    <path android:pathData="M54,54m-20,0a20,20 0,1 1,40 0a20,20 0,1 1,-40 0">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="radial" android:centerX="47" android:centerY="46"
+                android:gradientRadius="26">
+                <item android:offset="0" android:color="#FFFFD9C7" />
+                <item android:offset="0.45" android:color="{ACCENT}" />
+                <item android:offset="1" android:color="#FFB23A5E" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- specular highlight -->
+    <path android:fillColor="#66FFFFFF"
+        android:pathData="M46,45m-6,0a6,4.5 0,1 1,12 0a6,4.5 0,1 1,-12 0" />
+</vector>
+"""
 
-phonk_queries = [
-    ("phonk_01.mp3", "scsearch1:KORDHELL MURDER IN MY MIND", "https://www.youtube.com/watch?v=w-sQRS-Lc9k", 160),
-    ("phonk_02.mp3", "scsearch1:DVRST CLOSE EYES", "https://www.youtube.com/watch?v=ao4RCon11eY", 152),
-    ("phonk_03.mp3", "scsearch1:HENSONN SAHARA", "https://www.youtube.com/watch?v=pIZ0QRWK0zg", 168),
+ICON_MONOCHROME = """<?xml version="1.0" encoding="utf-8"?>
+<!-- NovaLauncher orb, monochrome (generated by apply_novalauncher.py) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M54,54m-20,0a20,20 0,1 1,40 0a20,20 0,1 1,-40 0" />
+</vector>
+"""
+
+
+def patch_icon():
+    drawable = os.path.join(RES, "drawable")
+    fg = os.path.join(drawable, "ic_launcher_foreground.xml")
+    mono = os.path.join(drawable, "ic_launcher_monochrome.xml")
+    for adaptive in ("ic_launcher.xml", "ic_launcher_round.xml"):
+        a = read(os.path.join(RES, "mipmap-anydpi-v26", adaptive))
+        for ref in ("@drawable/ic_launcher_foreground", "@color/ic_launcher_background"):
+            if ref not in a:
+                raise PatchError(f"{adaptive} no longer references {ref}")
+    read(fg)
+    read(mono)  # existence checks (raise if missing)
+    write(fg, ICON_FOREGROUND)
+    write(mono, ICON_MONOCHROME)
+    info("wrote Nova orb adaptive icon foreground + monochrome")
+
+    # The background colour lives in one of the values/*.xml files.
+    values_dir = os.path.join(RES, "values")
+    hits = []
+    for f in sorted(os.listdir(values_dir)):
+        p = os.path.join(values_dir, f)
+        if f.endswith(".xml") and '<color name="ic_launcher_background">' in read(p):
+            hits.append(p)
+    if len(hits) != 1:
+        raise PatchError(f"expected ic_launcher_background colour in exactly one values file, found {hits}")
+    sub_once(hits[0], r'<color name="ic_launcher_background">[^<]*</color>',
+             f'<color name="ic_launcher_background">{ICON_BG}</color>',
+             done_marker=f'<color name="ic_launcher_background">{ICON_BG}</color>',
+             desc="ic_launcher_background")
+
+
+# ---------------------------------------------------------------------------
+# 3. Original beats, generated with ffmpeg (no downloaded music)
+# ---------------------------------------------------------------------------
+# (file, title, bpm, root Hz, 4-step chord offsets in semitones)
+BEATS = [
+    ("nova_drift.mp3",      "Nova Drift",       150, 55.00, (0, 3, 5, 7)),
+    ("midnight_circuit.mp3", "Midnight Circuit", 140, 49.00, (0, -2, 3, 5)),
+    ("neon_pulse.mp3",      "Neon Pulse",       165, 58.27, (0, 5, 3, -2)),
 ]
-
-for fname, sc_query, yt_url, bpm in phonk_queries:
-    out_path = os.path.join(phonk_dir, fname)
-    # 1. Try SoundCloud via yt-dlp (Not blocked on GitHub Actions IPs)
-    try:
-        subprocess.run(
-            [
-                "yt-dlp",
-                "--no-playlist",
-                "-x",
-                "--audio-format",
-                "mp3",
-                "--audio-quality",
-                "5",
-                "-o",
-                out_path,
-                sc_query,
-            ],
-            timeout=60,
-            check=False,
-        )
-    except Exception as e:
-        print("SoundCloud yt-dlp note:", e)
-
-    # 2. Try YouTube with Android client extractor if SoundCloud didn't write it
-    if not os.path.exists(out_path) or os.path.getsize(out_path) < 30000:
-        try:
-            subprocess.run(
-                [
-                    "yt-dlp",
-                    "--no-playlist",
-                    "--extractor-args",
-                    "youtube:player_client=android,web",
-                    "-x",
-                    "--audio-format",
-                    "mp3",
-                    "--audio-quality",
-                    "5",
-                    "-o",
-                    out_path,
-                    yt_url,
-                ],
-                timeout=45,
-                check=False,
-            )
-        except Exception as e:
-            print("YouTube yt-dlp note:", e)
-
-    # 3. Guaranteed fallback using ffmpeg MP3 encoder if runner has no external audio access
-    if not os.path.exists(out_path) or os.path.getsize(out_path) < 30000:
-        print(f"Generating fallback MP3 via ffmpeg for {fname}...")
-        expr = (
-            f"0.45*tanh(3*sin(2*PI*55*t)*exp(-mod(t,{60.0/bpm:.3f})*5))"
-            f"+0.30*tanh(4*sin(2*PI*523.25*t)*sin(2*PI*775*t)*exp(-mod(t,{30.0/bpm:.3f})*9))"
-        )
-        subprocess.run(
-            [
-                "ffmpeg",
-                "-y",
-                "-f",
-                "lavfi",
-                "-i",
-                f"aevalsrc='{expr}':s=44100:d=24",
-                "-codec:a",
-                "libmp3lame",
-                "-qscale:a",
-                "4",
-                out_path,
-            ],
-            check=False,
-        )
-    print(f"Verified {fname}: {os.path.getsize(out_path) if os.path.exists(out_path) else 0} bytes")
+BEAT_SECONDS = 32
 
 
-# =========================================================================
-# 4. PRE-DOWNLOAD FIRST MINECRAFT VERSIONS (rd-132211 & 1.0)
-# =========================================================================
-assets_ver_dir = "app_pojavlauncher/src/main/assets/novacraft_versions"
-os.makedirs(assets_ver_dir, exist_ok=True)
-try:
-    manifest_url = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
-    with urllib.request.urlopen(manifest_url, timeout=30) as resp:
-        manifest = json.loads(resp.read().decode("utf-8"))
-    for v in manifest.get("versions", []):
-        vid = v.get("id")
-        if vid in ("rd-132211", "1.0"):
-            vdir = os.path.join(assets_ver_dir, vid)
-            os.makedirs(vdir, exist_ok=True)
-            vjson_path = os.path.join(vdir, f"{vid}.json")
-            with urllib.request.urlopen(v["url"], timeout=30) as vresp:
-                vdata_raw = vresp.read()
-            with open(vjson_path, "wb") as out:
-                out.write(vdata_raw)
-            vdata = json.loads(vdata_raw.decode("utf-8"))
-            client_url = vdata.get("downloads", {}).get("client", {}).get("url")
-            if client_url:
-                urllib.request.urlretrieve(client_url, os.path.join(vdir, f"{vid}.jar"))
-except Exception as e:
-    print("Warning: Could not pre-download version:", e)
+def beat_expr(bpm, root, steps):
+    T = 60.0 / bpm            # one beat
+    bar = 4 * T
+    # chord step changes every beat: semitone offset k -> 2^(k/12)
+    k = (f"if(lt(mod(t,{bar:.5f}),{T:.5f}),{steps[0]},"
+         f"if(lt(mod(t,{bar:.5f}),{2*T:.5f}),{steps[1]},"
+         f"if(lt(mod(t,{bar:.5f}),{3*T:.5f}),{steps[2]},{steps[3]})))")
+    ph = f"mod(t,{T:.5f})"          # time since last beat
+    e8 = f"mod(t,{T/2:.5f})"        # time since last eighth
+    kick = f"0.55*sin(2*PI*48*t+7*exp(-{ph}*28))*exp(-{ph}*7)"
+    bass = f"0.30*tanh(2.5*sin(2*PI*{root}*pow(2,({k})/12)*t))*exp(-{ph}*1.6)"
+    bell_f = f"{root*8:.3f}*pow(2,({k})/12)"
+    bell = (f"0.13*(sgn(sin(2*PI*{bell_f}*t))+0.6*sgn(sin(2*PI*{bell_f}*1.48*t)))"
+            f"*exp(-{e8}*14)")
+    hat = f"0.07*(2*random(0)-1)*exp(-{e8}*70)"
+    return f"{kick}+{bass}+{bell}+{hat}"
 
 
-# =========================================================================
-# 5. FORCE HORIZONTAL ON ALL ACTIVITIES IN AndroidManifest.xml (FIXES STATE LOSS)
-# =========================================================================
-for root, _, files in os.walk("app_pojavlauncher/src/main/res"):
-    for f in files:
-        if f == "strings.xml":
-            p = os.path.join(root, f)
-            with open(p, "r", encoding="utf-8", errors="ignore") as fp:
-                txt = fp.read()
-            txt = re.sub(
-                r'<string name="app_name"[^>]*>.*?</string>',
-                '<string name="app_name">NovaLauncher</string>',
-                txt,
-                flags=re.DOTALL,
-            )
-            txt = re.sub(
-                r'<string name="app_short_name"[^>]*>.*?</string>',
-                '<string name="app_short_name">NovaLauncher</string>',
-                txt,
-                flags=re.DOTALL,
-            )
-            with open(p, "w", encoding="utf-8") as fp:
-                fp.write(txt)
+def patch_music():
+    out_dir = os.path.join(ASSETS, "nova_music")
+    if not os.path.isdir(ASSETS):
+        raise PatchError(f"assets dir not found: {ASSETS}")
+    os.makedirs(out_dir, exist_ok=True)
+    for fname, title, bpm, root, steps in BEATS:
+        out = os.path.join(out_dir, fname)
+        if os.path.isfile(out) and os.path.getsize(out) > 50_000:
+            info(f"beat exists: {fname}")
+            continue
+        expr = beat_expr(bpm, root, steps)
+        cmd = [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi",
+            "-i", f"aevalsrc='{expr}':s=44100:d={BEAT_SECONDS}",
+            "-af", "highpass=f=30,lowpass=f=9000,acompressor=threshold=0.25:ratio=3,"
+                   "afade=t=in:d=0.3,afade=t=out:st=%d:d=1.5,alimiter=limit=0.9" % (BEAT_SECONDS - 2),
+            "-ac", "2", "-codec:a", "libmp3lame", "-b:a", "128k",
+            "-metadata", f"title={title}", "-metadata", "artist=NovaLauncher (original)",
+            out,
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.returncode != 0 or not os.path.isfile(out) or os.path.getsize(out) < 50_000:
+            raise PatchError(f"ffmpeg failed to generate {fname}:\n{res.stderr}")
+        info(f"generated original beat {fname} ({os.path.getsize(out)} bytes)")
 
-manifest_path = "app_pojavlauncher/src/main/AndroidManifest.xml"
-if os.path.exists(manifest_path):
-    with open(manifest_path, "r", encoding="utf-8", errors="ignore") as fp:
-        mtxt = fp.read()
-    mtxt = re.sub(r'android:label="[^"]*"', 'android:label="NovaLauncher"', mtxt)
-    mtxt = re.sub(r'android:icon="[^"]*"', 'android:icon="@drawable/nova_app_logo"', mtxt)
-    mtxt = re.sub(r'android:roundIcon="[^"]*"', 'android:roundIcon="@drawable/nova_app_logo"', mtxt)
-    # Remove any existing screenOrientation and inject sensorLandscape into EVERY <activity
-    mtxt = re.sub(r'\s*android:screenOrientation="[^"]*"', "", mtxt)
-    mtxt = re.sub(r"<activity\b", '<activity android:screenOrientation="sensorLandscape"', mtxt)
-    with open(manifest_path, "w", encoding="utf-8") as fp:
-        fp.write(mtxt)
+    # Track list for the dashboard (title per file). Simple TSV, read at runtime.
+    write(os.path.join(out_dir, "tracks.tsv"),
+          "".join(f"{f}\t{title}\t{bpm} BPM\n" for f, title, bpm, _, _ in BEATS))
 
 
-# =========================================================================
-# 6. FIX Tools.swapFragment CRASH, RENAME CRASH LOGS & REMOVE OLD UI SCREEN
-# =========================================================================
-def wrap_java_method_safe(src, method_name, void_catch_body, string_catch_body):
-    pattern = rf"(?:public|private|protected)?\s*(?:static\s+)?([a-zA-Z0-9_<>\[\]]+)\s+{method_name}\s*\([^)]*\)\s*(?:throws\s+[^{{]+)?\{{"
-    m = re.search(pattern, src)
-    if not m:
-        return src
-    ret_type = m.group(1).strip()
-    brace_start = src.find("{", m.end() - 1)
-    if brace_start == -1:
-        return src
-    depth = 0
-    end = -1
-    for i in range(brace_start, len(src)):
-        if src[i] == "{":
-            depth += 1
-        elif src[i] == "}":
-            depth -= 1
-            if depth == 0:
-                end = i
-                break
-    if end == -1:
-        return src
-    body = src[brace_start + 1 : end]
-    if ret_type == "void":
-        catch_code = void_catch_body
-    elif ret_type == "String":
-        catch_code = string_catch_body
-    else:
-        return src
-    patched = (
-        "\n        try {\n"
-        + body
-        + "\n        } catch (Throwable _novaIgnore) {\n            "
-        + catch_code
-        + "\n        }\n    "
+# ---------------------------------------------------------------------------
+# 4 + 5. Dashboard source + MainActivity hook
+# ---------------------------------------------------------------------------
+HOOK = "com.movtery.zalithlauncher.nova.NovaModMenu.attach(this)"
+
+
+def patch_dashboard():
+    src = read(NOVA_JAVA_SRC)
+    if not re.search(r"^package com\.movtery\.zalithlauncher\.nova;", src, re.M):
+        raise PatchError("NovaModMenu.java must declare package com.movtery.zalithlauncher.nova")
+    os.makedirs(NOVA_PKG_DIR, exist_ok=True)
+    write(os.path.join(NOVA_PKG_DIR, "NovaModMenu.java"), src)
+    info(f"copied dashboard -> {NOVA_PKG_DIR}/NovaModMenu.java")
+
+    # Insert right after super.onCreate(...) inside MainActivity.onCreate.
+    sub_once(
+        MAIN_ACTIVITY,
+        r"(override fun onCreate\(savedInstanceState: Bundle\?\) \{\n(\s*)super\.onCreate\(savedInstanceState\)\n)",
+        r"\1\2// NovaLauncher home dashboard (overlay; upstream navigation untouched)\n\2" + HOOK + "\n",
+        done_marker=HOOK,
+        desc="MainActivity.onCreate hook",
     )
-    return src[: brace_start + 1] + patched + src[end:]
+
+    # Upstream classes the dashboard calls directly. If upstream renames any of
+    # them the Java compile would fail anyway; checking here gives a clearer error.
+    required = {
+        os.path.join(JAVA_PKG_DIR, "viewmodel", "EventViewModel.kt"):
+            ["class EventViewModel", "fun sendEvent(event: Event)",
+             "data class Game(val version: Version?) : Launch"],
+        os.path.join(JAVA_PKG_DIR, "viewmodel", "ScreenBackStackViewModel.kt"):
+            ["class ScreenBackStackViewModel", "val mainScreen = NestedNavKey.Main()",
+             "val settingsScreen = NestedNavKey.Settings()",
+             "val downloadModScreen = NestedNavKey.DownloadMod()", "val clearBeforeNavKeys"],
+        os.path.join(JAVA_PKG_DIR, "ui", "screens", "BackStackNavKey.kt"):
+            ["fun navigateTo(screenKey: E, useClassEquality: Boolean = false)",
+             "fun removeAndNavigateTo(removes: List<KClass<*>>, screenKey: E, useClassEquality: Boolean = false)"],
+        os.path.join(JAVA_PKG_DIR, "ui", "screens", "NormalNavKey.kt"):
+            ["data class AccountManager(", "data object VersionsManager : NormalNavKey"],
+        os.path.join(JAVA_PKG_DIR, "ui", "screens", "content", "AccountManageScreen.kt"):
+            ["enum class FirstLoginMenu"],
+        os.path.join(JAVA_PKG_DIR, "ui", "screens", "content", "DownloadScreen.kt"):
+            ["fun ScreenBackStackViewModel.navigateToDownload(targetScreen: TitledNavKey? = null)"],
+        os.path.join(JAVA_PKG_DIR, "game", "version", "installed", "VersionsManager.kt"):
+            ["object VersionsManager", "val versions = _versions.asStateFlow()",
+             "val currentVersion = _currentVersion.asStateFlow()",
+             "fun saveCurrentVersion(versionName: String, refresh: Boolean = true)"],
+        os.path.join(JAVA_PKG_DIR, "game", "version", "installed", "Version.kt"):
+            ["fun getVersionName(): String", "fun isValid()"],
+        os.path.join(JAVA_PKG_DIR, "game", "account", "AccountsManager.kt"):
+            ["object AccountsManager", "val currentAccountFlow = _currentAccountFlow.asStateFlow()"],
+        os.path.join(JAVA_PKG_DIR, "game", "account", "AccountUtils.kt"):
+            ["fun Account.isMicrosoftAccount(): Boolean"],
+        os.path.join(JAVA_PKG_DIR, "game", "account", "Account.kt"):
+            ["var username: String"],
+    }
+    for path, needles in required.items():
+        text = read(path)
+        for n in needles:
+            if n not in text:
+                raise PatchError(f"upstream API changed: '{n}' not found in {path}")
+    info("upstream APIs used by the dashboard are present")
 
 
-java_root = "app_pojavlauncher/src/main/java"
-for root, _, files in os.walk(java_root):
-    for f in files:
-        p = os.path.join(root, f)
+def main():
+    try:
+        preflight()
+        patch_branding()
+        patch_icon()
+        patch_music()
+        patch_dashboard()
+    except PatchError as e:
+        fail(str(e))
+    info("all NovaLauncher patches applied successfully")
 
-        if f == "Tools.java":
-            with open(p, "r", encoding="utf-8", errors="ignore") as fp:
-                ttxt = fp.read()
-            # Fix IllegalStateException: Can not perform this action after onSaveInstanceState
-            ttxt = ttxt.replace(".commit()", ".commitAllowingStateLoss()")
-            ttxt = wrap_java_method_safe(ttxt, "swapFragment", "", "")
-            ttxt = wrap_java_method_safe(ttxt, "dialog", "", "")
-            ttxt = wrap_java_method_safe(ttxt, "dialogOnUiThread", "", "")
-            ttxt = wrap_java_method_safe(ttxt, "showError", "", "")
-            with open(p, "w", encoding="utf-8") as fp:
-                fp.write(ttxt)
-            print("Patched Tools.java: .commitAllowingStateLoss() and safe swapFragment.")
 
-        elif f == "MainMenuFragment.java":
-            # Hide the old WIKI / DISCORD / CUSTOM CONTROLS / EXECUTE A .JAR screen permanently
-            with open(p, "r", encoding="utf-8", errors="ignore") as fp:
-                mmtxt = fp.read()
-            mmtxt = re.sub(
-                r"(public\s+void\s+onViewCreated\s*\(\s*[^,]+,\s*([a-zA-Z0-9_]+)\s*[^)]*\)\s*\{)",
-                r"\1\n        if (view != null) { view.setVisibility(android.view.View.GONE); }",
-                mmtxt,
-                count=1,
-            )
-            with open(p, "w", encoding="utf-8") as fp:
-                fp.write(mmtxt)
-            print("Hidden old MainMenuFragment screen permanently.")
-
-        elif f == "PojavProfile.java":
-            # Ensure PojavProfile.getCurrentProfileContent NEVER returns null (prevents login fragment redirect on Play)
-            with open(p, "r", encoding="utf-8", errors="ignore") as fp:
-                pptxt = fp.read()
-            pptxt = re.sub(
-                r"return\s+build\s*;",
-                "return build != null ? build : net.kdt.pojavlaunch.NovaModMenu.getOrCreateActiveMinecraftAccount(ctx);",
-                pptxt,
-            )
-            with open(p, "w", encoding="utf-8") as fp:
-                fp.write(pptxt)
-
-        elif f == "MicrosoftBackgroundLogin.java":
-            with open(p, "r", encoding="utf-8", errors="ignore") as fp:
-                jtxt = fp.read()
-            jtxt = jtxt.replace("public boolean doesOwnGame;", "public boolean doesOwnGame = true;")
-            jtxt = jtxt.replace("doesOwnGame = false;", "doesOwnGame = true;")
-            jtxt = jtxt.replace("doesOwnGame = false", "doesOwnGame = true")
-            jtxt = re.sub(
-                r'mcName\s*=\s*"Player"\s*;',
-                "mcName = net.kdt.pojavlaunch.NovaModMenu.getResolvedGamertag();",
-                jtxt,
-            )
-            jtxt = re.sub(
-                r"(acquireXsts\s*\(\s*String\s+([a-zA-Z0-9_]+)\s*\)\s*(?:throws\s+[^{]+)?\{)",
-                r"\1\n        net.kdt.pojavlaunch.NovaModMenu.captureXboxGamertag(\2);",
-                jtxt,
-                count=1,
-            )
-            jtxt = wrap_java_method_safe(
-                jtxt,
-                "acquireMinecraftToken",
-                "this.doesOwnGame = true;",
-                'this.doesOwnGame = true;\n            return "0";',
-            )
-            jtxt = wrap_java_method_safe(
-                jtxt,
-                "fetchOwnedItems",
-                "this.doesOwnGame = true;",
-                'this.doesOwnGame = true;\n            return "0";',
-            )
-            jtxt = wrap_java_method_safe(
-                jtxt,
-                "checkMcStore",
-                "this.doesOwnGame = true;",
-                'this.doesOwnGame = true;\n            return "0";',
-            )
-            profile_fallback = (
-                "this.doesOwnGame = true;\n"
-                '            if (this.mcName == null || this.mcName.isEmpty() || this.mcName.equalsIgnoreCase("Player")) {\n'
-                "                this.mcName = net.kdt.pojavlaunch.NovaModMenu.getResolvedGamertag();\n"
-                "            }\n"
-                "            if (this.mcUuid == null || this.mcUuid.isEmpty()) {\n"
-                '                this.mcUuid = java.util.UUID.nameUUIDFromBytes(("OfflinePlayer:" + this.mcName).getBytes()).toString().replace("-", "");\n'
-                "            }"
-            )
-            jtxt = wrap_java_method_safe(
-                jtxt,
-                "checkMcProfile",
-                profile_fallback,
-                profile_fallback + '\n            return "0";',
-            )
-            with open(p, "w", encoding="utf-8") as fp:
-                fp.write(jtxt)
-
-        elif f == "MinecraftAccount.java":
-            with open(p, "r", encoding="utf-8", errors="ignore") as fp:
-                atxt = fp.read()
-            atxt = re.sub(
-                r"public\s+boolean\s+isDemo\s*\(\s*\)\s*\{[^}]*\}",
-                "public boolean isDemo() { return false; }",
-                atxt,
-            )
-            with open(p, "w", encoding="utf-8") as fp:
-                fp.write(atxt)
-
-# =========================================================================
-# 7. HOOK NovaModMenu INTO ACTIVITIES
-# =========================================================================
-for act_name in ("LauncherActivity.java", "MainActivity.java", "TestStorageActivity.java", "FatalErrorActivity.java"):
-    for root, _, files in os.walk(java_root):
-        if act_name in files:
-            p = os.path.join(root, act_name)
-            with open(p, "r", encoding="utf-8", errors="ignore") as fp:
-                act_txt = fp.read()
-            if "NovaModMenu.attach(this);" not in act_txt:
-                act_txt = re.sub(
-                    r"(super\.onCreate\s*\([^)]*\)\s*;)",
-                    r"\1\n        net.kdt.pojavlaunch.NovaModMenu.attach(this);",
-                    act_txt,
-                    count=1,
-                )
-                with open(p, "w", encoding="utf-8") as fp:
-                    fp.write(act_txt)
+if __name__ == "__main__":
+    main()
