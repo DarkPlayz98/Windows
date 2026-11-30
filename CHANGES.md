@@ -70,38 +70,53 @@ The CurseForge key that was hardcoded in the old workflow has been removed.
 - **NovaModMenu.java** is rewritten in package `com.movtery.zalithlauncher.nova`
   and hooked into `MainActivity.onCreate`.
 
-## The dashboard (NovaModMenu.java)
+## Minecraft-style Nova UI (current)
 
-- A dark theme with one coral accent (`#FF7A59`), rounded cards (22dp radius,
-  14dp for controls), an 8dp spacing grid and a fixed type scale
-  (26 / 18 / 14 / 13 / 11 sp). Press states use a ripple plus a slight scale-down.
-- The "Sense" look is kept: the orb logo, flowing silk ribbons on the hero
-  card, and a bento layout.
-- Landscape layout: sidebar (Home / Music / About), a hero card with
-  **Play** and **Change version**, a "Nova Radio" now-playing card, and four
-  quick actions (Accounts, Versions, Mods, Settings). Below 760dp wide the
-  sidebar collapses to icons and the cards stack.
-- **It never breaks upstream navigation.** The dashboard sits on top of
-  upstream's Compose UI and doesn't replace it.
-  - "Open launcher" and the quick actions reveal upstream, and quick actions
-    open the matching upstream screen.
-  - Upstream's back stack is used for navigation.
-  - A draggable floating **Nova** button brings the dashboard back.
-  - Back goes Music/About → Home → leaves the app. If the dashboard was opened
-    from the floating button, Back returns to the launcher instead.
-- **Play sends upstream's own `EventViewModel.Event.Launch.Game` event.**
-  Upstream's normal account and ownership handling applies. If there's no
-  account, a "Sign in to play" card links to upstream's Microsoft login.
-- **Music:** three original ffmpeg-generated beats plus "Add files" (system file
-  picker, with persisted access). It pauses when the game starts or the app
-  goes to the background, and respects audio focus.
-- **First launch** keeps the dashboard hidden so upstream's onboarding and
-  legal dialogs aren't covered. It's also skipped when the app opens to import
-  a file. Both startup toggles are under About.
+- **Nova home (NovaModMenu.java)** is the launcher's home screen. It covers upstream's
+  own home (`NormalNavKey.LauncherMain`) and steps aside whenever upstream navigates
+  somewhere else (installer, Microsoft login, mod browser, advanced settings).
+  - Look: near-black `#0B0B0F`, flat square Minecraft-green `#3DC21B` buttons with a
+    darker bottom edge, purple `#7B4DFF` / `#2A1A4A` bands, square corners everywhere,
+    and the OFL **Press Start 2P** pixel font for headings, tabs and buttons.
+  - Tabs: HOME, VERSIONS, ACCOUNTS, MODS, MUSIC, SETTINGS. Home has the hero
+    (PLAY + version picker + status), the Nova radio band and three stat tiles.
+  - Original voxel art drawn in code (grass/dirt/amethyst/stone palettes, no game
+    textures). The hero scene is sized to fit its box, so nothing is clipped.
+  - Play still sends upstream's own `Launch.Game` event; accounts are only listed,
+    switched or signed out through `AccountsManager`. Sign-in always opens upstream's
+    Microsoft login screen.
+- **Upstream screens are re-themed** by `ui/theme/NovaTheme.kt`: a dark green/purple
+  colour scheme, Press Start 2P for display/headline/titleLarge/titleMedium/labelLarge
+  (smaller sizes than M3's scale), the system font for body text, and square shapes.
+  `Theme.kt` uses it instead of the per-user colour scheme and `AppTypography`.
+  Both `themes.xml` files get a dark parent theme, window background and splash background.
+- **Branding:** the launcher icon is an original pixel grass block, the in-app logo
+  (`img_launcher.png`) an original pixel Nova mark. Both come from
+  `patches/art/make_art.py` (PIL) and are committed under `patches/art/`.
+  The About "Project link" (`URL_PROJECT`) and `url_home` point at this repo.
+  The pt-BR crash message no longer names upstream; the patcher fails if any
+  `strings.xml` still shows "Zalith" to users (the GPL credit is exempt).
+- **Upstream prompts that don't apply to this fork are off** (`nova/NovaBranding.kt`):
+  the launch-time update check (it would offer upstream's APK), the sponsors fetch and
+  dialogs, the "sponsor us" prompt after 100 launches, and the first-run guide (it
+  points at upstream's home UI, which Nova covers). The About screen drops the
+  check-update button, the author's sponsor button and the "Launcher Sponsors" item;
+  the author credit and every acknowledgement stay.
+- **Credits/licences:** upstream's `LICENSE` is untouched; the Nova About card says
+  "Built on ZalithLauncher2 (GPL-3.0) by MovTery and contributors" and links the source
+  and GPL text. The font ships with its `OFL.txt` (`patches/fonts/`, installed to
+  `assets/nova_fonts/OFL.txt`).
+- **Patcher:** every patch fails loudly when its target is missing and is a true no-op
+  on re-run (files are only written when their content changes). It now checks every
+  upstream API the Nova home calls, including the Kotlin file facades `_NumbersKt`,
+  `MemoryUtilsKt`, `AccountUtilsKt` and `DownloadScreenKt`. The obsolete
+  `EXTRA_IMPORT_TYPE` / hook-before-import checks are gone.
+- **tools/java-check** stubs now cover the settings, renderer, runtime, memory and
+  navigation APIs the Nova home uses.
 
 ## Bug fixes
 
-- **Dashboard (NovaModMenu.java)**
+- **Dashboard (NovaModMenu.java, earlier coral version; most fixes carried over)**
   - The version picker dialog is dismissed when the activity is destroyed, so it no longer leaks a window.
   - The dashboard keeps its state (shown or hidden, current page) when the activity is recreated,
     for example after a theme, locale or density change. A recreate no longer counts as a new launch.
@@ -122,9 +137,7 @@ The CurseForge key that was hardcoded in the old workflow has been removed.
   - The visualizer starts animating again when the dashboard comes back.
   - "Sign in" on the sign-in card opens upstream's Microsoft login menu, as described above.
   - Clean under `javac -Xlint:all -Werror`.
-- **Patcher:** the `onCreate` hook regex matches only indentation, not blank lines. A new
-  preflight check fails if `EXTRA_IMPORT_TYPE` is gone or if the hook would run after
-  `handleImportIfNeeded`.
+- **Patcher:** the `onCreate` hook regex matches only indentation, not blank lines.
 - **Workflow:**
   - Empty secrets are unset before Gradle runs. Upstream's `getKeyFromLocal()` treats `""` as a
     real key and skips its fallbacks.
@@ -132,13 +145,19 @@ The CurseForge key that was hardcoded in the old workflow has been removed.
 
 ## Verification done
 
-- Cloned upstream at `b8275403` and ran the patcher on a clean tree: exit 0,
-  all patches applied. A second run changed nothing. A non-upstream directory
-  and an altered patch target both exited 1 with a clear message.
-- Generated XML resources parse correctly, and the generated MP3s are about
-  32 s at 128 kbps.
-- `tools/java-check/check.sh` compiles `NovaModMenu.java` with `javac -Werror`
-  against the real `android.jar` (API 36) and real androidx/kotlin jars. Upstream
-  classes are stubbed with signatures copied from their Kotlin sources.
+- Minecraft-style UI pass (upstream `b8275403`, clean tree via `git checkout . && git clean -fdx`):
+  - The patcher exits 0; a second run writes no file (tree hash identical).
+  - Negative tests exit 1 with a clear message: a changed patch target in
+    `LauncherScreen.kt`, a renamed `AccountsManager.deleteAccount`, and a
+    `strings.xml` that still shows "Zalith".
+  - Generated XML (themes, colours, vector icon) parses; `tools/java-check/check.sh`
+    compiles `NovaModMenu.java` cleanly with `javac -Werror` against the extended stubs.
+  - `NovaTheme.kt` and `NovaBranding.kt` compile with `kotlinc 2.2.21 -Werror` against
+    material3-android 1.5.0-beta02 / Compose 1.12.0 (the versions upstream pins), with
+    a stub `R`. The edits to Theme.kt, MainActivity.kt, LauncherScreen.kt and
+    AboutInfoScreen.kt were reviewed by hand but not compiled (needs the full Gradle build).
+- Earlier pass:
+  - Generated XML resources parse correctly, and the generated MP3s are about
+    32 s at 128 kbps.
 - **Not verified:** a full Gradle/APK build and running the app on a device.
   Run the workflow to confirm.
