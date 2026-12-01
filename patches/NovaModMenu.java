@@ -14,8 +14,11 @@
  *    same Launch.Game event that upstream's own Play button sends, so upstream's
  *    account / ownership handling applies as normal. Signing in always goes
  *    through upstream's Microsoft login screen.
- *  - Music is either the original beats generated at build time or files the user
- *    picks with the system file picker.
+ *  - Music is the original beats generated at build time, files the user picks with
+ *    the system file picker, or the Jamendo radio: Creative Commons tracks streamed
+ *    through Jamendo's official API, shown with artist and licence for attribution.
+ *  - Button clicks: the game's own click from assets the user already downloaded,
+ *    else Nova's original synthesised click. No Mojang asset ships in the APK.
  *  - Visual style: near-black, Minecraft-green flat square buttons, purple accent
  *    bands, square corners, and the OFL "Press Start 2P" pixel font for headings.
  *
@@ -52,6 +55,7 @@ import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
+import android.media.SoundPool;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -59,6 +63,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.OpenableColumns;
+import android.text.InputType;
 import android.text.TextUtils;
 import android.util.Log;
 import android.util.TypedValue;
@@ -68,6 +73,9 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
@@ -85,15 +93,18 @@ import androidx.lifecycle.ViewModelProvider;
 import androidx.lifecycle.ViewModelStoreOwner;
 import androidx.savedstate.SavedStateRegistry;
 
+import com.movtery.zalithlauncher.BuildConfig;
 import com.movtery.zalithlauncher.game.account.Account;
 import com.movtery.zalithlauncher.game.account.AccountUtilsKt;
 import com.movtery.zalithlauncher.game.account.AccountsManager;
 import com.movtery.zalithlauncher.game.multirt.Runtime;
+import com.movtery.zalithlauncher.game.path.GamePathHomeKt;
 import com.movtery.zalithlauncher.game.multirt.RuntimesManager;
 import com.movtery.zalithlauncher.game.renderer.RendererInterface;
 import com.movtery.zalithlauncher.game.renderer.Renderers;
 import com.movtery.zalithlauncher.game.version.installed.Version;
 import com.movtery.zalithlauncher.game.version.installed.VersionsManager;
+import com.movtery.zalithlauncher.game.version.installed.utils.VersionCompareKt;
 import com.movtery.zalithlauncher.setting.GameSettings;
 import com.movtery.zalithlauncher.setting.RendererSettings;
 import com.movtery.zalithlauncher.setting.enums.ResolutionRule;
@@ -108,7 +119,11 @@ import com.movtery.zalithlauncher.utils.platform.MemoryUtilsKt;
 import com.movtery.zalithlauncher.viewmodel.EventViewModel;
 import com.movtery.zalithlauncher.viewmodel.ScreenBackStackViewModel;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.io.BufferedReader;
+import java.io.File;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -128,6 +143,8 @@ public final class NovaModMenu {
     private static final String UPSTREAM_URL = "https://github.com/ZalithLauncher/ZalithLauncher2";
     private static final String LICENSE_URL = "https://www.gnu.org/licenses/gpl-3.0.html";
     private static final String PIXEL_FONT_ASSET = "nova_fonts/nova_pixel.ttf";
+    /** Minecraft release the renderer picker marks support for (from each renderer's own version range). */
+    static final String MC_HINT_VERSION = "26.3";
 
     // ------------------------------------------------------------------
     // Theme: near-black, Minecraft green, purple accent. Square corners only.
@@ -220,6 +237,15 @@ public final class NovaModMenu {
         private NovaIcon npPlayIcon;
         private Visualizer npViz;
         private LinearLayout musicList, versionList, accountList, settingsBody;
+        // Jamendo radio state (kept across layout rebuilds)
+        private LinearLayout radioList;
+        private TextView radioStatus;
+        private EditText radioSearch;
+        private final List<TextView> radioChips = new ArrayList<>();
+        private List<Music.Track> radioResults = new ArrayList<>();
+        private String radioChip = null;          // selected genre chip label, null for a search
+        private String radioMessage = null;       // error / empty message
+        private boolean radioLoading = false;
         private String versionSig = "", accountSig = "";
 
         private ActivityResultLauncher<String[]> pickMusic;
@@ -260,6 +286,7 @@ public final class NovaModMenu {
             }
 
             Music.init(activity.getApplicationContext());
+            Sfx.init(activity.getApplicationContext());
             pickMusic = activity.getActivityResultRegistry().register(
                     "nova_pick_music",
                     new ActivityResultContracts.OpenMultipleDocuments(),
@@ -291,6 +318,7 @@ public final class NovaModMenu {
                 @Override public void onActivityResumed(Activity a) {
                     if (a != activity) return;
                     paused = false;
+                    Sfx.refresh(); // pick up the game's click once its assets are downloaded
                     if (visible) refreshState();
                     startTicking();
                 }
@@ -493,7 +521,7 @@ public final class NovaModMenu {
                 brand.addView(space(10, 0));
                 brand.addView(pixelText("NOVA", 13f, TEXT));
             }
-            brand.setOnClickListener(v -> showPage(PAGE_HOME));
+            onTap(brand, v -> showPage(PAGE_HOME));
             bar.addView(brand);
             bar.addView(space(isCompact ? 12 : 28, 0));
 
@@ -509,7 +537,7 @@ public final class NovaModMenu {
                 tab.setPadding(dp(isCompact ? 8 : 12), 0, dp(isCompact ? 8 : 12), 0);
                 tab.setMinHeight(dp(52));
                 tab.setTag(page);
-                tab.setOnClickListener(v -> showPage(page));
+                onTap(tab, v -> showPage(page));
                 tabs.add(tab);
                 tabRow.addView(tab, new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, dp(52)));
@@ -535,7 +563,7 @@ public final class NovaModMenu {
                 chip.addView(space(10, 0));
                 chip.addView(chipName);
             }
-            chip.setOnClickListener(v -> showPage(PAGE_ACCOUNTS));
+            onTap(chip, v -> showPage(PAGE_ACCOUNTS));
             addPressScale(chip);
             bar.addView(chip, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38)));
             return bar;
@@ -563,7 +591,7 @@ public final class NovaModMenu {
             switch (page) {
                 case PAGE_VERSIONS: versionSig = ""; refreshVersionList(); break;
                 case PAGE_ACCOUNTS: accountSig = ""; refreshAccountList(); break;
-                case PAGE_MUSIC: rebuildMusicList(); break;
+                case PAGE_MUSIC: ensureRadioLoaded(); rebuildMusicList(); break;
                 case PAGE_SETTINGS: rebuildSettings(); break;
                 default: break;
             }
@@ -612,7 +640,7 @@ public final class NovaModMenu {
             verChip.addView(versionChipText);
             verChip.addView(space(6, 0));
             verChip.addView(new NovaIcon(activity, NovaIcon.DOWN, TEXT_2), new LinearLayout.LayoutParams(dp(12), dp(12)));
-            verChip.setOnClickListener(v -> showVersionPicker());
+            onTap(verChip, v -> showVersionPicker());
             addPressScale(verChip);
             buttons.addView(verChip, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)));
             left.addView(buttons);
@@ -665,7 +693,7 @@ public final class NovaModMenu {
             v.setSingleLine(true);
             v.setEllipsize(TextUtils.TruncateAt.END);
             t.addView(v);
-            t.setOnClickListener(x -> onClick.run());
+            onTap(t, x -> onClick.run());
             addPressScale(t);
             parent.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             return v;
@@ -755,7 +783,7 @@ public final class NovaModMenu {
                 if (sel) r.addView(tag("SELECTED", GREEN));
                 r.addView(space(10, 0));
                 r.addView(smallButton("SETTINGS", () -> openVersionSettings(v)));
-                r.setOnClickListener(x -> {
+                onTap(r, x -> {
                     if (!v.isValid()) { openVersionSettings(v); return; }
                     selectVersion(name);
                 });
@@ -814,7 +842,7 @@ public final class NovaModMenu {
                 if (sel) r.addView(tag("IN USE", GREEN));
                 r.addView(space(10, 0));
                 r.addView(smallButton("SIGN OUT", () -> confirmSignOut(a)));
-                r.setOnClickListener(x -> {
+                onTap(r, x -> {
                     try {
                         AccountsManager.INSTANCE.setCurrentAccount(a);
                     } catch (Throwable t) {
@@ -889,7 +917,7 @@ public final class NovaModMenu {
             s.setMaxLines(2);
             s.setEllipsize(TextUtils.TruncateAt.END);
             c.addView(s);
-            c.setOnClickListener(v -> onClick.run());
+            onTap(c, v -> onClick.run());
             addPressScale(c);
             return c;
         }
@@ -900,7 +928,8 @@ public final class NovaModMenu {
             LinearLayout col = vCol();
             scroll.addView(col);
             col.addView(pageHeader("NOVA RADIO", "MUSIC.",
-                    "Original Nova beats, or add your own audio files. Music pauses when the game starts.",
+                    "Creative Commons radio from Jamendo, original Nova beats, or your own audio files. "
+                            + "Music pauses when the game starts.",
                     greenButton("ADD FILES", false, () -> {
                         try {
                             pickMusic.launch(new String[]{"audio/*"});
@@ -908,19 +937,196 @@ public final class NovaModMenu {
                             toast("No file picker available");
                         }
                     }), null));
+            col.addView(buildRadioSection());
+            col.addView(sectionLabel("BEATS & YOUR FILES"));
             musicList = vCol();
             col.addView(musicList);
             return scroll;
         }
 
+        // ---------------- Jamendo radio ----------------
+        private View buildRadioSection() {
+            LinearLayout sec = vCol();
+            sec.addView(sectionLabel("JAMENDO RADIO"));
+            radioChips.clear();
+            radioList = null;
+            radioStatus = null;
+            radioSearch = null;
+            if (!Radio.available()) {
+                sec.addView(emptyCard("Radio needs a Jamendo client ID"));
+                return sec;
+            }
+
+            // Genre chips
+            LinearLayout chips = hRow();
+            chips.setGravity(Gravity.CENTER_VERTICAL);
+            for (String[] g : Radio.GENRES) {
+                final String label = g[0], tag = g[1];
+                TextView chip = pixelText(label, 7f, TEXT_2);
+                chip.setGravity(Gravity.CENTER);
+                chip.setPadding(dp(12), 0, dp(12), 0);
+                chip.setTag(label);
+                onTap(chip, v -> {
+                    radioChip = label;
+                    loadRadio(tag, null);
+                });
+                addPressScale(chip);
+                radioChips.add(chip);
+                if (chips.getChildCount() > 0) chips.addView(space(8, 0));
+                chips.addView(chip, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)));
+            }
+            HorizontalScrollView hs = new HorizontalScrollView(activity);
+            hs.setHorizontalScrollBarEnabled(false);
+            hs.setOverScrollMode(View.OVER_SCROLL_NEVER);
+            hs.addView(chips);
+            sec.addView(hs);
+            sec.addView(space(0, 10));
+
+            // Search
+            LinearLayout search = hRow();
+            search.setGravity(Gravity.CENTER_VERTICAL);
+            radioSearch = new EditText(activity);
+            radioSearch.setSingleLine(true);
+            radioSearch.setInputType(InputType.TYPE_CLASS_TEXT);
+            radioSearch.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+            radioSearch.setHint("Search artists, tracks, moods");
+            radioSearch.setHintTextColor(TEXT_3);
+            radioSearch.setTextColor(TEXT);
+            radioSearch.setTextSize(TypedValue.COMPLEX_UNIT_SP, T_LABEL);
+            radioSearch.setPadding(dp(12), 0, dp(12), 0);
+            radioSearch.setBackground(box(SURFACE_2, STROKE));
+            radioSearch.setOnEditorActionListener((v, actionId, e) -> {
+                if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                    Sfx.click();
+                    submitRadioSearch();
+                    return true;
+                }
+                return false;
+            });
+            search.addView(radioSearch, new LinearLayout.LayoutParams(0, dp(38), 1f));
+            search.addView(space(8, 0));
+            View go = smallButton("SEARCH", this::submitRadioSearch);
+            search.addView(go, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38)));
+            sec.addView(search);
+            sec.addView(space(0, 10));
+
+            radioStatus = text("", T_CAPTION, TEXT_2, false);
+            sec.addView(radioStatus);
+            radioList = vCol();
+            sec.addView(radioList);
+            TextView credit = text("Music streamed from Jamendo under Creative Commons licences. "
+                    + "Each track shows its artist and licence; tap LICENCE to read it.", T_CAPTION, TEXT_3, false);
+            credit.setPadding(0, dp(4), 0, 0);
+            sec.addView(credit);
+            rebuildRadioList();
+            return sec;
+        }
+
+        private void submitRadioSearch() {
+            if (radioSearch == null) return;
+            String q = radioSearch.getText().toString().trim();
+            if (q.isEmpty()) {
+                toast("Type something to search");
+                return;
+            }
+            InputMethodManager imm = (InputMethodManager) activity.getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) imm.hideSoftInputFromWindow(radioSearch.getWindowToken(), 0);
+            radioSearch.clearFocus();
+            radioChip = null;
+            loadRadio(null, q);
+        }
+
+        /** First visit to the Music page: start on the first genre. */
+        private void ensureRadioLoaded() {
+            if (!Radio.available() || radioLoading || !radioResults.isEmpty() || radioMessage != null) return;
+            radioChip = Radio.GENRES[0][0];
+            loadRadio(Radio.GENRES[0][1], null);
+        }
+
+        private void loadRadio(String tag, String query) {
+            if (!Radio.available()) return;
+            radioLoading = true;
+            radioMessage = null;
+            radioResults = new ArrayList<>();
+            rebuildRadioList();
+            Radio.fetch(tag, query, (tracks, error) -> {
+                if (disposed) return;
+                radioLoading = false;
+                radioResults = tracks;
+                radioMessage = error;
+                rebuildRadioList();
+            });
+        }
+
+        private void rebuildRadioList() {
+            for (TextView chip : radioChips) {
+                boolean on = chip.getTag() != null && chip.getTag().equals(radioChip);
+                chip.setTextColor(on ? ON_GREEN : TEXT_2);
+                chip.setBackground(pressable(box(on ? GREEN : SURFACE_2, on ? 0 : STROKE)));
+            }
+            if (radioList == null || radioStatus == null) return;
+            radioList.removeAllViews();
+            if (radioLoading) {
+                radioStatus.setText("Tuning in…");
+                radioStatus.setVisibility(View.VISIBLE);
+                return;
+            }
+            if (radioMessage != null) {
+                radioStatus.setText(radioMessage);
+                radioStatus.setVisibility(View.VISIBLE);
+            } else {
+                radioStatus.setVisibility(View.GONE);
+            }
+            Music.Track now = Music.isRadio() ? Music.current(activity, prefs) : null;
+            for (int i = 0; i < radioResults.size(); i++) {
+                final int idx = i;
+                final Music.Track t = radioResults.get(i);
+                boolean current = now == t;
+                boolean playing = current && Music.isPlaying();
+
+                LinearLayout r = listRow(current);
+                FrameLayout badge = new FrameLayout(activity);
+                badge.setBackground(box(current ? GREEN : SURFACE_3, 0));
+                badge.addView(new NovaIcon(activity, playing ? NovaIcon.PAUSE : NovaIcon.PLAY,
+                        current ? ON_GREEN : TEXT_2), new FrameLayout.LayoutParams(dp(14), dp(14), Gravity.CENTER));
+                r.addView(badge, new LinearLayout.LayoutParams(dp(36), dp(36)));
+                r.addView(space(14, 0));
+                LinearLayout w = vCol();
+                TextView title = text(t.title, T_BODY, current ? GREEN : TEXT, true);
+                title.setSingleLine(true);
+                title.setEllipsize(TextUtils.TruncateAt.END);
+                w.addView(title);
+                TextView by = text(t.artist, T_CAPTION, TEXT_2, false);
+                by.setSingleLine(true);
+                by.setEllipsize(TextUtils.TruncateAt.END);
+                w.addView(by);
+                w.addView(space(0, 3));
+                w.addView(text(t.license, T_CAPTION, PURPLE_TEXT, false));
+                r.addView(w, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                String licenceLink = t.licenseUrl != null && !t.licenseUrl.isEmpty() ? t.licenseUrl : t.shareUrl;
+                if (licenceLink != null && !licenceLink.isEmpty()) {
+                    r.addView(space(8, 0));
+                    r.addView(smallButton("LICENCE", () -> openUrl(licenceLink)));
+                }
+                onTap(r, v -> {
+                    if (Music.isRadio() && Music.current(activity, prefs) == t) Music.toggle();
+                    else Music.playRadio(radioResults, idx);
+                });
+                addPressScale(r);
+                radioList.addView(r);
+                radioList.addView(space(0, 8));
+            }
+        }
+
         private void rebuildMusicList() {
+            rebuildRadioList();
             if (musicList == null) return;
             musicList.removeAllViews();
             List<Music.Track> tracks = Music.tracks(activity, prefs);
             for (int i = 0; i < tracks.size(); i++) {
                 final int idx = i;
                 Music.Track t = tracks.get(i);
-                boolean current = Music.currentIndex() == i;
+                boolean current = !Music.isRadio() && Music.currentIndex() == i;
                 boolean playing = current && Music.isPlaying();
 
                 LinearLayout r = listRow(current);
@@ -941,8 +1147,8 @@ public final class NovaModMenu {
                     r.addView(iconButton(NovaIcon.CLOSE, Color.TRANSPARENT, TEXT_3, 34,
                             () -> removeUserTrack(t)));
                 }
-                r.setOnClickListener(v -> {
-                    if (Music.currentIndex() == idx) Music.toggle(); else Music.play(idx);
+                onTap(r, v -> {
+                    if (!Music.isRadio() && Music.currentIndex() == idx) Music.toggle(); else Music.play(idx);
                 });
                 addPressScale(r);
                 musicList.addView(r);
@@ -1057,11 +1263,22 @@ public final class NovaModMenu {
             // GRAPHICS
             settingsBody.addView(sectionLabel("GRAPHICS"));
             LinearLayout gfx = card();
-            gfx.addView(valueRow("Renderer", "Global default; a version can override it",
+            gfx.addView(valueRow("Renderer", "Global default; a version can override it. "
+                            + MC_HINT_VERSION + "+ marks renderers that run Minecraft " + MC_HINT_VERSION,
                     rendererLabel(), this::showRendererPicker));
             gfx.addView(divider());
             gfx.addView(resolutionSlider());
             settingsBody.addView(gfx);
+
+            // SOUND
+            settingsBody.addView(sectionLabel("SOUND"));
+            LinearLayout snd = card();
+            snd.addView(switchRow("Button sounds",
+                    Sfx.usingGameSound()
+                            ? "A click on every button, using your game's own click sound"
+                            : "A click on every button. Uses the game's click once its sounds are downloaded",
+                    Sfx.enabled(), Sfx::setEnabled));
+            settingsBody.addView(snd);
 
             // MORE
             settingsBody.addView(sectionLabel("MORE"));
@@ -1112,7 +1329,7 @@ public final class NovaModMenu {
             about.addView(hs);
             about.addView(space(0, 8));
             TextView upstream = text("Upstream project: " + UPSTREAM_URL, T_CAPTION, TEXT_3, false);
-            upstream.setOnClickListener(v -> openUrl(UPSTREAM_URL));
+            onTap(upstream, v -> openUrl(UPSTREAM_URL));
             about.addView(upstream);
             settingsBody.addView(about);
             settingsBody.addView(space(0, 12));
@@ -1201,13 +1418,15 @@ public final class NovaModMenu {
                 return;
             }
             List<String> labels = new ArrayList<>();
+            List<String> badges = new ArrayList<>();
             int sel = -1;
             for (int i = 0; i < all.size(); i++) {
                 labels.add(all.get(i).getRendererName());
+                badges.add(supportsHintVersion(all.get(i)) ? MC_HINT_VERSION + "+" : null);
                 if (all.get(i).getUniqueIdentifier().equals(current)) sel = i;
             }
             final List<RendererInterface> list = all;
-            showPicker("RENDERER", labels, sel, i -> {
+            showPicker("RENDERER", labels, badges, sel, i -> {
                 try {
                     RendererSettings.INSTANCE.getRenderer().save(list.get(i).getUniqueIdentifier());
                 } catch (Throwable t) {
@@ -1216,6 +1435,22 @@ public final class NovaModMenu {
                 rebuildSettings();
                 refreshState();
             });
+        }
+
+        /**
+         * Display hint only: true when MC_HINT_VERSION lies inside the renderer's own declared
+         * range, compared with upstream's version comparator, the same check upstream's launch
+         * flow uses to warn about an unsupported renderer. Engine logic is untouched.
+         */
+        private boolean supportsHintVersion(RendererInterface r) {
+            try {
+                String max = r.getMaxMCVersion();
+                if (max != null && VersionCompareKt.isBiggerVer(MC_HINT_VERSION, max)) return false;
+                String min = r.getMinMCVersion();
+                return min == null || !VersionCompareKt.isLowerVer(MC_HINT_VERSION, min);
+            } catch (Throwable t) {
+                return false;
+            }
         }
 
         private List<Runtime> compatibleRuntimes() {
@@ -1512,6 +1747,11 @@ public final class NovaModMenu {
         }
 
         private void showPicker(String title, List<String> labels, int selected, IntPick onPick) {
+            showPicker(title, labels, null, selected, onPick);
+        }
+
+        /** badges: optional per-row tag shown at the right (null entries for none). */
+        private void showPicker(String title, List<String> labels, List<String> badges, int selected, IntPick onPick) {
             if (disposed || activity.isFinishing()) return;
             LinearLayout box = vCol();
             box.setBackground(box(SURFACE, STROKE));
@@ -1532,8 +1772,14 @@ public final class NovaModMenu {
                 tv.setSingleLine(true);
                 tv.setEllipsize(TextUtils.TruncateAt.END);
                 r.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                String badge = badges != null && i < badges.size() ? badges.get(i) : null;
+                if (badge != null) {
+                    r.addView(space(8, 0));
+                    r.addView(tag(badge, GREEN));
+                    r.addView(space(8, 0));
+                }
                 if (sel) r.addView(new NovaIcon(activity, NovaIcon.CHECK, GREEN), new LinearLayout.LayoutParams(dp(16), dp(16)));
-                r.setOnClickListener(x -> {
+                onTap(r, x -> {
                     if (holder[0] != null) holder[0].dismiss();
                     onPick.onPick(idx);
                 });
@@ -1568,7 +1814,7 @@ public final class NovaModMenu {
             ok.setPadding(dp(14), 0, dp(14), 0);
             ok.setMinHeight(dp(34));
             ok.setBackground(pressable(box(DANGER, 0)));
-            ok.setOnClickListener(v -> { holder[0].dismiss(); onConfirm.run(); });
+            onTap(ok, v -> { holder[0].dismiss(); onConfirm.run(); });
             foot.addView(ok, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)));
             box.addView(foot);
             holder[0] = newDialog(box, 380);
@@ -1696,7 +1942,7 @@ public final class NovaModMenu {
                 b.addView(new NovaIcon(activity, NovaIcon.ARROW, ON_GREEN), new LinearLayout.LayoutParams(dp(14), dp(14)));
             }
             b.setBackground(pressable(bevel(GREEN, GREEN_DARK)));
-            b.setOnClickListener(v -> onClick.run());
+            onTap(b, v -> onClick.run());
             addPressScale(b);
             return b;
         }
@@ -1706,7 +1952,7 @@ public final class NovaModMenu {
             b.setGravity(Gravity.CENTER);
             b.setPadding(dp(14), 0, dp(14), 0);
             b.setBackground(pressable(box(Color.TRANSPARENT, 0x55FFFFFF)));
-            b.setOnClickListener(v -> onClick.run());
+            onTap(b, v -> onClick.run());
             addPressScale(b);
             return b;
         }
@@ -1717,7 +1963,7 @@ public final class NovaModMenu {
             b.setPadding(dp(10), 0, dp(10), 0);
             b.setMinHeight(dp(30));
             b.setBackground(pressable(box(SURFACE_2, STROKE)));
-            b.setOnClickListener(v -> onClick.run());
+            onTap(b, v -> onClick.run());
             b.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30)));
             addPressScale(b);
             return b;
@@ -1736,7 +1982,7 @@ public final class NovaModMenu {
             int is = Math.round(sizeDp * 0.42f);
             f.addView(new NovaIcon(activity, icon, fg), new FrameLayout.LayoutParams(dp(is), dp(is), Gravity.CENTER));
             f.setLayoutParams(new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)));
-            f.setOnClickListener(v -> onClick.run());
+            onTap(f, v -> onClick.run());
             addPressScale(f);
             return f;
         }
@@ -1806,7 +2052,7 @@ public final class NovaModMenu {
             r.addView(space(8, 0));
             r.addView(new NovaIcon(activity, NovaIcon.DOWN, TEXT_2), new LinearLayout.LayoutParams(dp(12), dp(12)));
             r.setBackground(pressable(box(Color.TRANSPARENT, 0)));
-            r.setOnClickListener(x -> onClick.run());
+            onTap(r, x -> onClick.run());
             return r;
         }
 
@@ -1817,7 +2063,7 @@ public final class NovaModMenu {
             r.addView(labelBlock(title, sub), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             r.addView(new NovaIcon(activity, NovaIcon.ARROW, TEXT_2), new LinearLayout.LayoutParams(dp(14), dp(14)));
             r.setBackground(pressable(box(Color.TRANSPARENT, 0)));
-            r.setOnClickListener(x -> onClick.run());
+            onTap(r, x -> onClick.run());
             return r;
         }
 
@@ -1834,8 +2080,11 @@ public final class NovaModMenu {
             sw.setThumbTintList(new ColorStateList(states, new int[]{GREEN, TEXT_2}));
             sw.setTrackTintList(new ColorStateList(states, new int[]{0x803DC21B, SURFACE_3}));
             sw.setOnCheckedChangeListener((b, c) -> onChange.onChange(c));
+            // Click after the toggle, so turning "Button sounds" off is silent.
+            onTap(sw, v -> {});
             r.addView(sw);
-            r.setOnClickListener(v -> sw.toggle());
+            r.setSoundEffectsEnabled(false);
+            r.setOnClickListener(v -> sw.performClick());
             return r;
         }
 
@@ -1936,9 +2185,19 @@ public final class NovaModMenu {
         static final class Track {
             final String title, subtitle, asset;
             final Uri uri;
+            /** Jamendo radio only: stream URL plus attribution (artist, licence and its URL, track page). */
+            final String stream, artist, license, licenseUrl, shareUrl;
 
             Track(String title, String subtitle, String asset, Uri uri) {
                 this.title = title; this.subtitle = subtitle; this.asset = asset; this.uri = uri;
+                this.stream = null; this.artist = null; this.license = null; this.licenseUrl = null; this.shareUrl = null;
+            }
+
+            Track(String title, String subtitle, String stream, String artist, String license,
+                  String licenseUrl, String shareUrl) {
+                this.title = title; this.subtitle = subtitle; this.asset = null; this.uri = null;
+                this.stream = stream; this.artist = artist; this.license = license;
+                this.licenseUrl = licenseUrl; this.shareUrl = shareUrl;
             }
         }
 
@@ -1952,12 +2211,17 @@ public final class NovaModMenu {
         private static boolean playing = false;
         private static AudioFocusRequest focusRequest;
         private static final List<Runnable> listeners = new ArrayList<>();
+        // Jamendo radio queue (separate from the local list above).
+        private static List<Track> radio = new ArrayList<>();
+        private static int radioIndex = 0;
+        private static boolean radioMode = false;
 
         static void init(Context c) { if (app == null) app = c.getApplicationContext(); }
         static void addListener(Runnable r) { if (!listeners.contains(r)) listeners.add(r); }
         static void removeListener(Runnable r) { listeners.remove(r); }
         static boolean isPlaying() { return playing || (player != null && startWhenPrepared); }
         static int currentIndex() { return index; }
+        static boolean isRadio() { return radioMode; }
         static void invalidate() { cache = null; }
 
         private static void notifyListeners() {
@@ -2006,6 +2270,7 @@ public final class NovaModMenu {
         }
 
         static Track current(Context c, SharedPreferences prefs) {
+            if (radioMode && !radio.isEmpty()) return radio.get(Math.min(radioIndex, radio.size() - 1));
             List<Track> t = tracks(c, prefs);
             return t.isEmpty() ? null : t.get(Math.min(index, t.size() - 1));
         }
@@ -2013,11 +2278,33 @@ public final class NovaModMenu {
         static void toggle() {
             if (isPlaying()) pause();
             else if (player != null) resume();
+            else restart();
+        }
+
+        static void next() {
+            if (radioMode) { int n = radio.size(); if (n > 0) playRadio(radio, (radioIndex + 1) % n); return; }
+            int n = size(); if (n > 0) play((index + 1) % n);
+        }
+
+        static void prev() {
+            if (radioMode) { int n = radio.size(); if (n > 0) playRadio(radio, (radioIndex - 1 + n) % n); return; }
+            int n = size(); if (n > 0) play((index - 1 + n) % n);
+        }
+
+        /** Starts the current track of whichever queue is active. */
+        private static void restart() {
+            if (radioMode && !radio.isEmpty()) playRadio(radio, radioIndex);
             else play(index);
         }
 
-        static void next() { int n = size(); if (n > 0) play((index + 1) % n); }
-        static void prev() { int n = size(); if (n > 0) play((index - 1 + n) % n); }
+        /** Plays a Jamendo stream; the list becomes the radio queue. */
+        static void playRadio(List<Track> list, int i) {
+            if (app == null || list == null || list.isEmpty()) return;
+            if (list != radio) radio = new ArrayList<>(list);
+            radioIndex = Math.max(0, Math.min(i, radio.size() - 1));
+            radioMode = true;
+            start(radio.get(radioIndex));
+        }
 
         private static int size() {
             return app == null ? 0 : tracks(app, app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)).size();
@@ -2030,6 +2317,11 @@ public final class NovaModMenu {
             index = Math.max(0, Math.min(i, list.size() - 1));
             Track t = list.get(index);
             currentKey = key(t);
+            radioMode = false;
+            start(t);
+        }
+
+        private static void start(Track t) {
             release();
             if (!requestFocus()) {
                 notifyListeners();
@@ -2044,7 +2336,9 @@ public final class NovaModMenu {
                         .setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                         .build());
-                if (t.asset != null) {
+                if (t.stream != null) {
+                    mp.setDataSource(t.stream);
+                } else if (t.asset != null) {
                     try (AssetFileDescriptor fd = app.getAssets().openFd(t.asset)) {
                         mp.setDataSource(fd.getFileDescriptor(), fd.getStartOffset(), fd.getLength());
                     }
@@ -2092,7 +2386,7 @@ public final class NovaModMenu {
         }
 
         static void resume() {
-            if (player == null) { play(index); return; }
+            if (player == null) { restart(); return; }
             if (!requestFocus()) { notifyListeners(); return; }
             if (!prepared) {
                 // Still preparing: start as soon as it is ready.
@@ -2104,7 +2398,7 @@ public final class NovaModMenu {
                 player.start();
                 playing = true;
             } catch (Throwable t) {
-                play(index);
+                restart();
                 return;
             }
             notifyListeners();
@@ -2117,6 +2411,7 @@ public final class NovaModMenu {
         }
 
         static void stopIfPlaying(Track t) {
+            if (radioMode) return;
             Track cur = cache != null && index < cache.size() ? cache.get(index) : null;
             if (cur != null && cur.uri != null && cur.uri.equals(t.uri)) {
                 release();
@@ -2159,6 +2454,314 @@ public final class NovaModMenu {
             if (app == null || focusRequest == null) return;
             AudioManager am = (AudioManager) app.getSystemService(Context.AUDIO_SERVICE);
             if (am != null) am.abandonAudioFocusRequest(focusRequest);
+        }
+    }
+
+    // ==================================================================
+    // Button click sound (process-wide)
+    // ==================================================================
+    /**
+     * Plays a short click on Nova button and tab presses.
+     *
+     * Nothing from Mojang ships in the APK. Nova first looks for the click in the
+     * game assets the user already downloaded through the launcher: the newest
+     * assets/indexes/*.json under the current game directory maps a sound name to a
+     * hashed file in assets/objects/xx/hash, which is checked against its SHA-1
+     * before use. If none is there, Nova plays its own original click, which
+     * patches/sounds/make_click.py synthesises (bundled as assets/nova_sounds/).
+     */
+    static final class Sfx {
+        static final String KEY_ENABLED = "button_sounds";
+        static final String FALLBACK_ASSET = "nova_sounds/nova_click.ogg";
+        /** Sound names in the asset index, best first. ui.button.click plays random/click_stereo. */
+        private static final String[] GAME_CLICK_KEYS = {
+                "minecraft/sounds/random/click_stereo.ogg",
+                "minecraft/sounds/random/click.ogg",
+                "sounds/random/click.ogg",   // legacy / pre-1.6 indexes
+        };
+
+        private static Context app;
+        private static SharedPreferences prefs;
+        private static SoundPool pool;
+        private static int soundId = 0;
+        private static boolean ready = false;
+        private static boolean fromGame = false;
+        private static long lastScan = 0L;
+        private static boolean scanning = false;
+        private static final Handler main = new Handler(Looper.getMainLooper());
+
+        static void init(Context c) {
+            if (app != null) return;
+            app = c.getApplicationContext();
+            prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            pool = new SoundPool.Builder()
+                    .setMaxStreams(3)
+                    .setAudioAttributes(new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build())
+                    .build();
+            pool.setOnLoadCompleteListener((p, id, status) -> {
+                if (status == 0 && id == soundId) ready = true;
+            });
+            refresh();
+        }
+
+        static boolean enabled() {
+            return prefs == null || prefs.getBoolean(KEY_ENABLED, true);
+        }
+
+        static void setEnabled(boolean on) {
+            if (prefs != null) prefs.edit().putBoolean(KEY_ENABLED, on).apply();
+        }
+
+        static boolean usingGameSound() { return fromGame; }
+
+        static void click() {
+            if (pool == null || !ready || !enabled()) return;
+            try {
+                pool.play(soundId, 0.55f, 0.55f, 1, 0, 1f);
+            } catch (Throwable ignored) {}
+        }
+
+        /**
+         * Looks for the game's click again (at most once a minute) while Nova is still on its
+         * own sound, e.g. after the user's first game download finished.
+         */
+        static void refresh() {
+            if (app == null || fromGame || scanning) return;
+            long now = SystemClock.uptimeMillis();
+            if (lastScan != 0L && now - lastScan < 60_000L) return;
+            lastScan = now;
+            scanning = true;
+            Thread th = new Thread(() -> {
+                File found = null;
+                try {
+                    found = findGameClick();
+                } catch (Throwable t) {
+                    Log.w(TAG, "Click sound: could not read game assets", t);
+                }
+                final File f = found;
+                main.post(() -> {
+                    scanning = false;
+                    load(f);
+                });
+            }, "NovaClickScan");
+            th.setDaemon(true);
+            th.start();
+        }
+
+        private static void load(File gameFile) {
+            if (pool == null) return;
+            if (gameFile == null && soundId != 0) return; // already on the fallback
+            int old = soundId;
+            int id = 0;
+            try {
+                if (gameFile != null) {
+                    id = pool.load(gameFile.getAbsolutePath(), 1);
+                    fromGame = id != 0;
+                }
+                if (id == 0) {
+                    try (AssetFileDescriptor fd = app.getAssets().openFd(FALLBACK_ASSET)) {
+                        id = pool.load(fd, 1);
+                    }
+                    fromGame = false;
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "Click sound unavailable", t);
+            }
+            if (id == 0) return;
+            ready = false;
+            soundId = id;
+            if (old != 0 && old != id) pool.unload(old);
+        }
+
+        /** Newest asset index first; returns the verified hashed object of the click, or null. */
+        private static File findGameClick() throws Exception {
+            String home = GamePathHomeKt.getGameHome();
+            if (home == null || home.isEmpty()) return null;
+            File assets = new File(home, "assets");
+            File[] indexes = new File(assets, "indexes").listFiles(
+                    (d, n) -> n.endsWith(".json"));
+            if (indexes == null || indexes.length == 0) return null;
+            java.util.Arrays.sort(indexes, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+            for (File index : indexes) {
+                if (index.length() > 16L * 1024 * 1024) continue;
+                JSONObject objects;
+                try {
+                    objects = new JSONObject(readText(index)).optJSONObject("objects");
+                } catch (Throwable t) {
+                    continue;
+                }
+                if (objects == null) continue;
+                for (String key : GAME_CLICK_KEYS) {
+                    JSONObject o = objects.optJSONObject(key);
+                    if (o == null) continue;
+                    String hash = o.optString("hash", "");
+                    if (!hash.matches("[0-9a-f]{40}")) continue;
+                    File f = new File(assets, "objects" + File.separator + hash.substring(0, 2)
+                            + File.separator + hash);
+                    if (f.isFile() && f.length() > 0 && f.length() < 1024 * 1024 && hash.equals(sha1(f))) {
+                        Log.i(TAG, "Click sound: using the game's " + key + " from " + index.getName());
+                        return f;
+                    }
+                }
+            }
+            return null;
+        }
+
+        private static String readText(File f) throws Exception {
+            try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+                java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream((int) f.length());
+                byte[] buf = new byte[16384];
+                int r;
+                while ((r = in.read(buf)) > 0) bo.write(buf, 0, r);
+                return new String(bo.toByteArray(), StandardCharsets.UTF_8);
+            }
+        }
+
+        private static String sha1(File f) throws Exception {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-1");
+            try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+                byte[] buf = new byte[8192];
+                int r;
+                while ((r = in.read(buf)) > 0) md.update(buf, 0, r);
+            }
+            StringBuilder sb = new StringBuilder();
+            for (byte b : md.digest()) sb.append(String.format("%02x", b));
+            return sb.toString();
+        }
+    }
+
+    /** Click listener that plays the Nova click first. Every Nova button and tab goes through this. */
+    static void onTap(View v, View.OnClickListener l) {
+        v.setSoundEffectsEnabled(false); // no second, system click on top of ours
+        v.setOnClickListener(x -> {
+            Sfx.click();
+            l.onClick(x);
+        });
+    }
+
+    // ==================================================================
+    // Jamendo radio (Creative Commons music, official API v3.0)
+    // ==================================================================
+    /**
+     * Fetches Creative Commons tracks from Jamendo's public API
+     * (https://developer.jamendo.com/v3.0/tracks) and hands their stream URLs to
+     * MediaPlayer. Every track keeps its artist and licence for attribution.
+     * The client id comes from BuildConfig.JAMENDO_CLIENT_ID (CI secret
+     * JAMENDO_CLIENT_ID); without it the radio stays off.
+     */
+    static final class Radio {
+        static final String API = "https://api.jamendo.com/v3.0/tracks/";
+        /** Chip label -> Jamendo tag. */
+        static final String[][] GENRES = {
+                {"CHILL", "chillout"}, {"ELECTRONIC", "electronic"}, {"LOFI", "lofi"},
+                {"ROCK", "rock"}, {"AMBIENT", "ambient"},
+        };
+
+        interface Callback { void done(List<Music.Track> tracks, String error); }
+
+        private static final java.util.concurrent.ExecutorService io =
+                java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                    Thread t = new Thread(r, "NovaRadio");
+                    t.setDaemon(true);
+                    return t;
+                });
+        private static final Handler main = new Handler(Looper.getMainLooper());
+        private static int generation = 0;
+
+        static String clientId() {
+            String id = BuildConfig.JAMENDO_CLIENT_ID;
+            return id == null ? "" : id.trim();
+        }
+
+        static boolean available() { return !clientId().isEmpty(); }
+
+        /** tag or query: exactly one is non-null. Result arrives on the main thread; older requests are dropped. */
+        static void fetch(String tag, String query, Callback cb) {
+            final int gen = ++generation;
+            final String id = clientId();
+            io.execute(() -> {
+                List<Music.Track> out = new ArrayList<>();
+                String err = null;
+                java.net.HttpURLConnection c = null;
+                try {
+                    StringBuilder u = new StringBuilder(API)
+                            .append("?client_id=").append(enc(id))
+                            .append("&format=json&limit=40&audioformat=mp32&include=licenses")
+                            .append("&type=single+albumtrack");
+                    if (tag != null) u.append("&fuzzytags=").append(enc(tag)).append("&boost=popularity_month");
+                    if (query != null) u.append("&search=").append(enc(query));
+                    c = (java.net.HttpURLConnection) java.net.URI.create(u.toString()).toURL().openConnection();
+                    c.setConnectTimeout(10_000);
+                    c.setReadTimeout(15_000);
+                    c.setRequestProperty("Accept", "application/json");
+                    int code = c.getResponseCode();
+                    if (code != 200) throw new java.io.IOException("HTTP " + code);
+                    String body;
+                    try (java.io.InputStream in = c.getInputStream()) {
+                        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                        byte[] buf = new byte[8192];
+                        int r;
+                        while ((r = in.read(buf)) > 0) {
+                            bo.write(buf, 0, r);
+                            if (bo.size() > 4 * 1024 * 1024) throw new java.io.IOException("response too large");
+                        }
+                        body = new String(bo.toByteArray(), StandardCharsets.UTF_8);
+                    }
+                    JSONObject root = new JSONObject(body);
+                    JSONObject headers = root.optJSONObject("headers");
+                    if (headers != null && !"success".equals(headers.optString("status", "success"))) {
+                        String m = headers.optString("error_message", "");
+                        throw new java.io.IOException("Jamendo: " + (m.isEmpty() ? "request refused" : m));
+                    }
+                    JSONArray results = root.optJSONArray("results");
+                    for (int i = 0; results != null && i < results.length(); i++) {
+                        JSONObject t = results.optJSONObject(i);
+                        if (t == null) continue;
+                        String audio = t.optString("audio", "");
+                        if (!audio.startsWith("https://") && !audio.startsWith("http://")) continue;
+                        String name = t.optString("name", "Untitled");
+                        String artist = t.optString("artist_name", "Unknown artist");
+                        String ccUrl = t.optString("license_ccurl", "");
+                        String license = licenseLabel(ccUrl, t.optJSONObject("licenses"));
+                        out.add(new Music.Track(name, artist + " \u00b7 " + license + " \u00b7 Jamendo",
+                                audio, artist, license, ccUrl, t.optString("shareurl", "")));
+                    }
+                    if (out.isEmpty()) err = "No tracks found";
+                } catch (Throwable t) {
+                    Log.w(TAG, "Jamendo request failed", t);
+                    String m = t.getMessage();
+                    err = m != null && m.startsWith("Jamendo: ") ? m
+                            : "Radio is offline. Check your connection.";
+                } finally {
+                    if (c != null) c.disconnect();
+                }
+                final String e = err;
+                main.post(() -> { if (gen == generation) cb.done(out, e); });
+            });
+        }
+
+        /** "http://creativecommons.org/licenses/by-nc-sa/3.0/" -> "CC BY-NC-SA 3.0". */
+        static String licenseLabel(String ccUrl, JSONObject flags) {
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("creativecommons\\.org/licenses/([a-z-]+)/([0-9.]+)")
+                    .matcher(ccUrl == null ? "" : ccUrl);
+            if (m.find()) return "CC " + m.group(1).toUpperCase(java.util.Locale.ROOT) + " " + m.group(2);
+            if (ccUrl != null && ccUrl.contains("publicdomain")) return "CC0 / Public domain";
+            if (flags != null) {
+                StringBuilder sb = new StringBuilder("CC BY");
+                if ("true".equals(flags.optString("ccnc"))) sb.append("-NC");
+                if ("true".equals(flags.optString("ccnd"))) sb.append("-ND");
+                if ("true".equals(flags.optString("ccsa"))) sb.append("-SA");
+                return sb.toString();
+            }
+            return "Creative Commons";
+        }
+
+        private static String enc(String s) throws java.io.UnsupportedEncodingException {
+            return java.net.URLEncoder.encode(s, "UTF-8");
         }
     }
 

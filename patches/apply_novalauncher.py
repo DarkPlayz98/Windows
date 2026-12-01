@@ -21,9 +21,15 @@ What it does (branding, theme and UI only):
   7. Removes the remaining user-visible upstream name from the translations.
   8. Copies the Nova home UI (NovaModMenu.java) into the app and hooks it into
      MainActivity.onCreate.
+  9. Bundles Nova's ORIGINAL button click (patches/sounds/nova_click.ogg, made by
+     patches/sounds/make_click.py). At runtime Nova prefers the click from the game
+     assets the user downloaded; no Mojang file is ever bundled.
+ 10. Adds BuildConfig.JAMENDO_CLIENT_ID (env/CI secret JAMENDO_CLIENT_ID, empty when
+     unset) for the Music tab's Creative Commons radio via Jamendo's official API.
 
 It deliberately does NOT touch accounts, Microsoft sign-in, ownership checks,
-demo mode, offline accounts, or anything under game/account. Engine behaviour is
+demo mode, offline accounts, anything under game/account, or upstream's account /
+login screens (those only pick up the global Nova theme). Engine behaviour is
 kept as is. The upstream LICENSE stays in the tree; the Nova About card credits
 upstream ("Built on ZalithLauncher2 (GPL-3.0) by MovTery and contributors").
 
@@ -68,6 +74,14 @@ FONT_SRC = os.path.join(HERE, "fonts", "PressStart2P-Regular.ttf")
 FONT_OFL_SRC = os.path.join(HERE, "fonts", "OFL.txt")
 ART_DIR = os.path.join(HERE, "art")
 ART_FILES = ("ic_launcher_foreground.xml", "ic_launcher_monochrome.xml", "nova_logo.png")
+CLICK_SRC = os.path.join(HERE, "sounds", "nova_click.ogg")
+
+JAMENDO_GRADLE_COMMENT = "// NovaLauncher: Jamendo radio client id (CI secret JAMENDO_CLIENT_ID; empty disables the radio)"
+JAMENDO_GRADLE_LINE = (
+    r'buildConfigField("String", "JAMENDO_CLIENT_ID", "\"" + '
+    r'getKeyFromLocal("JAMENDO_CLIENT_ID", ".jamendo_client_id.txt", "")'
+    r'.trim().replace("\\", "\\\\").replace("\"", "\\\"") + "\"")'
+)
 
 ICON_BG = "#FF1A1030"    # adaptive icon background: deep Nova purple
 NOVA_BG = "#FF0B0B0F"    # window / splash background
@@ -196,7 +210,7 @@ def preflight():
               os.path.join(MODULE, "gradle.properties"),
               os.path.join(SRC_MAIN, "AndroidManifest.xml"),
               MAIN_ACTIVITY, LAUNCHER_SCREEN, ABOUT_SCREEN, URL_MANAGER, THEME_KT,
-              NOVA_JAVA_SRC, FONT_SRC, FONT_OFL_SRC,
+              NOVA_JAVA_SRC, FONT_SRC, FONT_OFL_SRC, CLICK_SRC,
               *(os.path.join(ART_DIR, f) for f in ART_FILES)):
         if not os.path.isfile(p):
             raise PatchError(f"required file missing: {p}")
@@ -225,6 +239,17 @@ def patch_branding():
     sub_once(gradle, r"^(\s*)applicationId\s*=\s*zalithPackageName\s*$",
              rf'\1applicationId = "{APPLICATION_ID}"',
              done_marker=f'applicationId = "{APPLICATION_ID}"', desc="applicationId")
+
+    # Jamendo client id for the Music tab radio, read the same way upstream reads
+    # OAUTH_CLIENT_ID (env var, then a local file). Empty = radio off. Escaped so any
+    # value stays a valid Java string literal.
+    require(gradle, ("buildConfig = true", "fun getKeyFromLocal(envKey: String, fileName: String? = null, default: String? = null): String"),
+            what="build.gradle.kts changed")
+    sub_once(gradle,
+             r'^([ \t]*)(manifestPlaceholders\["launcher_name"\] = launcherAPPName\n)',
+             lambda m: m.group(1) + m.group(2) + m.group(1) + JAMENDO_GRADLE_COMMENT + "\n"
+                       + m.group(1) + JAMENDO_GRADLE_LINE + "\n",
+             done_marker='"JAMENDO_CLIENT_ID"', desc="BuildConfig.JAMENDO_CLIENT_ID")
 
     manifest = os.path.join(SRC_MAIN, "AndroidManifest.xml")
     if 'android:label="${launcher_name}"' not in read(manifest):
@@ -333,6 +358,13 @@ def patch_music():
     # Track list for the dashboard (title per file). Simple TSV, read at runtime.
     write(os.path.join(out_dir, "tracks.tsv"),
           "".join(f"{f}\t{title}\t{bpm} BPM\n" for f, title, bpm, _, _ in BEATS))
+
+    # Nova's original button click (fallback when the game's own click isn't downloaded).
+    with open(CLICK_SRC, "rb") as fp:
+        if fp.read(4) != b"OggS":
+            raise PatchError(f"{CLICK_SRC} is not an Ogg file; regenerate it with patches/sounds/make_click.py")
+    if copy_file(CLICK_SRC, os.path.join(ASSETS, "nova_sounds", "nova_click.ogg")):
+        info("installed Nova's original click -> assets/nova_sounds/nova_click.ogg")
 
 
 # ---------------------------------------------------------------------------
@@ -763,7 +795,15 @@ def check_upstream_apis():
         ("game", "renderer", "Renderers.kt"):
             ["object Renderers", "fun getRenderers(): List<RendererInterface>"],
         ("game", "renderer", "RendererInterface.kt"):
-            ["interface RendererInterface", "fun getUniqueIdentifier(): String", "fun getRendererName(): String"],
+            ["interface RendererInterface", "fun getUniqueIdentifier(): String", "fun getRendererName(): String",
+             "fun getMinMCVersion(): String? = null", "fun getMaxMCVersion(): String? = null"],
+        # Renderer "26.3+" hint: upstream's own version comparator (same one its launch check uses).
+        ("game", "version", "installed", "utils", "VersionCompare.kt"):
+            ["package com.movtery.zalithlauncher.game.version.installed.utils",
+             "fun String.isBiggerVer(other: String): Boolean", "fun String.isLowerVer(other: String): Boolean"],
+        # Button sounds: the current game directory, to find the user's downloaded assets.
+        ("game", "path", "GamePathHome.kt"):
+            ["package com.movtery.zalithlauncher.game.path", "fun getGameHome(): String"],
         ("setting", "GameSettings.kt"):
             ["object GameSettings", 'val javaRuntime = stringSetting("javaRuntime"',
              'val autoPickJavaRuntime = boolSetting("autoPickJavaRuntime"',
@@ -787,7 +827,9 @@ def check_upstream_apis():
         require(os.path.join(J, *parts), needles)
     # File facades used by name from Java.
     for parts in (("setting", "unit", "_Numbers.kt"), ("utils", "platform", "MemoryUtils.kt"),
-                  ("game", "account", "AccountUtils.kt"), ("ui", "screens", "content", "DownloadScreen.kt")):
+                  ("game", "account", "AccountUtils.kt"), ("ui", "screens", "content", "DownloadScreen.kt"),
+                  ("game", "version", "installed", "utils", "VersionCompare.kt"),
+                  ("game", "path", "GamePathHome.kt")):
         if "@file:JvmName" in read(os.path.join(J, *parts)):
             raise PatchError(f"upstream API changed: {os.path.join(J, *parts)} now sets @file:JvmName")
     # Upstream's main screen must still publish its current key (Nova shows itself on LauncherMain).
@@ -817,10 +859,16 @@ def patch_dashboard():
 
 
 def guard_untouched():
-    """Belt and braces: nothing this script changed may be under game/account."""
-    bad = [p for p in CHANGED if os.sep + os.path.join("game", "account") + os.sep in p]
+    """Belt and braces: no sign-in / account code or screen may be changed by this script.
+
+    Upstream's account and login screens only pick up the global theme (Theme.kt);
+    their own files are never edited.
+    """
+    bad = [p for p in CHANGED
+           if os.sep + os.path.join("game", "account") + os.sep in p
+           or re.search(r"(account|login|signin|sign_in|microsoft|auth)", os.path.basename(p), re.I)]
     if bad:
-        raise PatchError(f"refusing: patcher modified account code: {bad}")
+        raise PatchError(f"refusing: patcher modified sign-in/account code: {bad}")
 
 
 def main():
