@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       zalith_ref:
-        description: "ZalithLauncher2 commit/branch/tag to build (default: the commit the patches were verified against)"
+        description: "ZalithLauncher2 commit/branch/tag to build (default: release tag 2.9, which the patches were verified against)"
         required: false
-        default: "b8275403823239f6a3d6ee1b93e9db5be68d2a2b"
+        default: "2.9"
   push:
     branches: [main]
     paths:
@@ -17,9 +17,11 @@ permissions:
   contents: read
 
 env:
-  # Commit of https://github.com/ZalithLauncher/ZalithLauncher2 the patches were checked against.
+  # Release tag of https://github.com/ZalithLauncher/ZalithLauncher2 the patches were checked against
+  # (2.9, released 2026-11-29, commit 96d726a05d38dfb4d9e3e2811a6d203510c48482; adds Minecraft 26.3 fixes).
   # Bump deliberately; apply_novalauncher.py fails loudly if upstream changed underneath it.
-  ZALITH_REF: ${{ github.event.inputs.zalith_ref || 'b8275403823239f6a3d6ee1b93e9db5be68d2a2b' }}
+  ZALITH_REF: ${{ github.event.inputs.zalith_ref || '2.9' }}
+  ZALITH_TAG_SHA_2_9: 96d726a05d38dfb4d9e3e2811a6d203510c48482
   BUILD_ARCH: arm64
 
 jobs:
@@ -87,6 +89,11 @@ jobs:
           git fetch --depth 1 origin "$ZALITH_REF"
           git checkout --detach FETCH_HEAD
           git log -1 --format='Building upstream %H (%cd)'
+          # The default tag must still point at the commit the patches were verified against.
+          if [ "$ZALITH_REF" = "2.9" ] && [ "$(git rev-parse HEAD)" != "$ZALITH_TAG_SHA_2_9" ]; then
+            echo "::error::Upstream tag 2.9 now points at $(git rev-parse HEAD), expected $ZALITH_TAG_SHA_2_9"
+            exit 1
+          fi
 
       - name: Apply NovaLauncher patches
         working-directory: launcher
@@ -96,12 +103,16 @@ jobs:
         env:
           OAUTH_CLIENT_ID: ${{ secrets.OAUTH_CLIENT_ID }}
           CURSEFORGE_API_KEY: ${{ secrets.CURSEFORGE_API_KEY }}
+          JAMENDO_CLIENT_ID: ${{ secrets.JAMENDO_CLIENT_ID }}
         run: |
           if [ -z "$OAUTH_CLIENT_ID" ]; then
             echo "::warning::OAUTH_CLIENT_ID secret is not set. The APK builds, but Microsoft sign-in will not work until you add your own Azure app client id."
           fi
           if [ -z "$CURSEFORGE_API_KEY" ]; then
             echo "::warning::CURSEFORGE_API_KEY secret is not set. CurseForge search/downloads will be unavailable (Modrinth still works)."
+          fi
+          if [ -z "$JAMENDO_CLIENT_ID" ]; then
+            echo "::warning::JAMENDO_CLIENT_ID secret is not set. The Music tab's Jamendo radio is off (local beats and your own files still play)."
           fi
 
       - name: Build NovaLauncher debug APK (${{ env.BUILD_ARCH }})
@@ -110,11 +121,14 @@ jobs:
           # Read by ZalithLauncher/build.gradle.kts (getKeyFromLocal) and baked into BuildKeys.
           OAUTH_CLIENT_ID: ${{ secrets.OAUTH_CLIENT_ID }}
           CURSEFORGE_API_KEY: ${{ secrets.CURSEFORGE_API_KEY }}
+          # Read by the patched build.gradle.kts into BuildConfig.JAMENDO_CLIENT_ID.
+          JAMENDO_CLIENT_ID: ${{ secrets.JAMENDO_CLIENT_ID }}
         run: |
           # An unset secret arrives as an empty string; upstream's getKeyFromLocal() would take
           # that "" as the key and skip its own fallbacks, so only export keys that have a value.
           [ -n "$OAUTH_CLIENT_ID" ] || unset OAUTH_CLIENT_ID
           [ -n "$CURSEFORGE_API_KEY" ] || unset CURSEFORGE_API_KEY
+          [ -n "$JAMENDO_CLIENT_ID" ] || unset JAMENDO_CLIENT_ID
           chmod +x gradlew
           ./gradlew --no-daemon --stacktrace :ZalithLauncher:assembleDebug -Darch="$BUILD_ARCH"
           ls -la ZalithLauncher/build/outputs/apk/debug/
