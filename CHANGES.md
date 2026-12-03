@@ -71,7 +71,74 @@ The CurseForge key that was hardcoded in the old workflow has been removed.
 - **NovaModMenu.java** is rewritten in package `com.movtery.zalithlauncher.nova`
   and hooked into `MainActivity.onCreate`.
 
-## Zalith 2.9 base, 26.3 renderer hints, button sounds, Jamendo radio (current)
+## Rework: drivers, performance presets, shader kit, new UI, Nova Phone controls (current)
+
+Built on the same upstream engine (ZalithLauncher2 tag `2.9`, commit `96d726a`). No account,
+sign-in, ownership, demo or offline logic is changed; upstream's sign-in screens only pick up the theme.
+
+- **Bug fixes**
+  - **One tap path:** every Nova button, tab, row and picker goes through a single `onTap()`
+    helper (Nova click, system click suppressed), so no control plays two sounds or skips its sound.
+  - **Dialogs:** only one Nova dialog is open at a time; opening a new one dismisses the old one,
+    a dismissed dialog clears itself, and any open dialog is dismissed when the activity is destroyed
+    (no leaked windows).
+  - **Keyboard rebuild:** when the soft keyboard opens (radio search), the height shrinks at the same
+    width. The layout no longer rebuilds for that, so the text field keeps focus while typing.
+  - **Listener release:** on dispose, the music, shader-kit and performance listeners, the lifecycle
+    callbacks, the back callback, the saved-state provider and the hero bitmap are all released.
+    The process-wide player is freed only when the launcher really finishes.
+  - **Home headline vs. performance tile:** with smaller headlines (most phones) the second
+    line ("TO PLAY.") ran into the PERFORMANCE tile. The home now measures both: the line moves
+    left of the tile when it still clears the first line, otherwise the band grows.
+  - **Contrast on the art:** one scrim (darker at the top and bottom, lighter in the middle),
+    stronger text shadows, and full-white tile text, so white headlines stay above 3:1 and small
+    copy near 4.5:1 on the hero art (checked on a rendered preview at 851x393, 914x411, 800x360
+    and 1280x800 dp).
+- **Graphics drivers**
+  - **Mesa Turnip 26.2.3 for Adreno** ("Stable Turnip v2" by whitebelyash, MIT;
+    source `whitebelyash/mesa-unified`, branch `turnip/26.2`). The patcher downloads the pinned
+    release zip, checks its SHA-256 (and the library's), and ships the unmodified
+    `libvulkan_freedreno.so`. It is registered next to upstream's own Turnip 24.3.4 in
+    `DriverPluginManager.initDriver`, offered only on Adreno, and used with Zink. Licence and
+    provenance: `patches/drivers/NOTICE.txt` and `MESA-MIT.txt`.
+  - **GPU vendor detection:** `GL_RENDERER` from a 1x1 EGL pbuffer, falling back to
+    `Build.SOC_MANUFACTURER`. It sets a vendor (Adreno / Mali / other) and a tier (also capped by RAM).
+  - **MobileGlues is the default renderer on Mali / MediaTek** (and on Adreno; it is the renderer that
+    runs 26.3). Turnip is not offered on Mali.
+- **Performance**
+  - **Battery / Balanced / Shaders presets** set resolution scale (by GPU tier), RAM (by device RAM,
+    capped by upstream's maximum), G1 GC flags and MobileGlues' GLSL shader cache (64 / 128 / 256 MB),
+    all through upstream's own settings. Changing any value afterwards shows "Custom".
+  - **Shader cache picker** (32 to 512 MB, MobileGlues' `maxGlslCacheSize`) and **ANGLE picker**
+    (Auto / Prefer / Never / Always, MobileGlues' `enableANGLE`) on the Settings tab.
+- **One-tap Modrinth installs (Mods tab):** Sodium, Iris (installs Sodium too), MakeUp Ultra Fast,
+  Complementary Reimagined and Potato Shaders. Files are looked up through Modrinth's API v2 for the
+  selected version and loader, downloaded at install time from `cdn.modrinth.com`, and checked against
+  Modrinth's SHA-512 before they are moved into place. **Nothing is bundled.** Each project keeps
+  its own licence; its Modrinth page is one tap away.
+- **New UI** (replaces the Minecraft-style pixel look below)
+  - Anton (headlines) and Inter (body), both SIL OFL 1.1, each shipped with its OFL text
+    (`patches/fonts/Anton-OFL.txt`, `Inter-OFL.txt`). The Press Start 2P font and its `OFL.txt`
+    are removed.
+  - Original full-bleed hero art (`patches/art/nova_hero.webp`, a generated voxel landscape, no game
+    textures), a new adaptive icon and logo from `make_art.py`.
+  - White pill navigation, a black PLAY pill with a round arrow, frosted dark cards (static
+    translucent fill plus a once-downscaled copy of the art; nothing blurs live), orange dot accents.
+    Upstream's screens get the same palette, fonts and rounded shapes through `NovaTheme.kt`.
+- **Nova Phone control layout** (`patches/controls/nova_phone.json`, generated and checked by
+  `make_layout.py`): analog joystick with a 0.2 dead zone and push-to-sprint, JUMP / SNEAK / HIT / USE /
+  INV / DROP / SWAP under the right thumb, small system pills top-left, a HUD toggle top-right.
+  **Zero added input delay:** every key fires on touch-down through upstream's own input path,
+  and press animations are off (a press only swaps colours). It is the default for new installs;
+  existing installs get it added to the list, unselected, and users' own layouts are untouched.
+- **Workflow:** a concurrency group cancels superseded runs (web uploads make one commit per folder). Actions moved to Node 24 versions: `actions/checkout@v7`, `actions/setup-java@v6`,
+  `android-actions/setup-android@v4`, `gradle/actions/setup-gradle@v5`, `actions/upload-artifact@v7`.
+- **Verified locally:** the patcher exits 0 on a clean tag-`2.9` tree (48 files, Turnip download and
+  hashes checked); `NovaModMenu.java` compiles with `javac -Werror`; `NovaEngine.kt` / `NovaTheme.kt`
+  compile with `kotlinc -Werror` (`tools/kotlin-check/check.sh`); the control layout passes its
+  schema and no-overlap checks at 16:9, 20:9 and 2.4:1. **Not verified:** running on a device.
+
+## Zalith 2.9 base, 26.3 renderer hints, button sounds, Jamendo radio
 
 - **Upstream base: ZalithLauncher2 release tag `2.9`** (2026-11-29, commit
   `96d726a05d38dfb4d9e3e2811a6d203510c48482`). The workflow builds tag `2.9` by default and
@@ -118,7 +185,7 @@ The CurseForge key that was hardcoded in the old workflow has been removed.
   Those screens only pick up the global Nova theme. The patcher's guard now also refuses
   to change any file whose name mentions account, login, sign-in, Microsoft or auth.
 
-## Minecraft-style Nova UI
+## Minecraft-style Nova UI (superseded by the rework above)
 
 - **Nova home (NovaModMenu.java)** is the launcher's home screen. It covers upstream's
   own home (`NormalNavKey.LauncherMain`) and steps aside whenever upstream navigates
