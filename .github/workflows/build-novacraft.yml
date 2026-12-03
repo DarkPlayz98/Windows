@@ -16,6 +16,12 @@ on:
 permissions:
   contents: read
 
+# Uploading through the GitHub web UI makes one commit per folder, and each commit under
+# patches/** starts a run. Only the newest commit's build matters, so older runs are cancelled.
+concurrency:
+  group: build-novacraft-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   # Release tag of https://github.com/ZalithLauncher/ZalithLauncher2 the patches were checked against
   # (2.9, released 2026-11-29, commit 96d726a05d38dfb4d9e3e2811a6d203510c48482; adds Minecraft 26.3 fixes).
@@ -30,22 +36,22 @@ jobs:
     timeout-minutes: 90
     steps:
       - name: Check out NovaLauncher patches
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
         with:
           # The default package list includes the obsolete 'tools' package, which no longer exists.
           packages: "platform-tools"
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
 
       # PetLib (an upstream module) is a Rust cdylib built through cargo-ndk.
       - name: Set up Rust toolchain
@@ -134,7 +140,7 @@ jobs:
           ls -la ZalithLauncher/build/outputs/apk/debug/
 
       - name: Upload APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: NovaLauncher-debug-${{ env.BUILD_ARCH }}
           path: launcher/ZalithLauncher/build/outputs/apk/debug/*.apk
