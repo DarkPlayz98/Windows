@@ -1,0 +1,973 @@
+{
+  "info": {
+    "name": {
+      "default": "Nova Phone",
+      "matchQueue": []
+    },
+    "author": {
+      "default": "NovaLauncher",
+      "matchQueue": []
+    },
+    "description": {
+      "default": "Frosted phone layout: analog stick, thumb-reach jump/sneak/inventory. Original NovaLauncher layout for ZalithLauncher2's control editor.",
+      "matchQueue": []
+    },
+    "versionCode": 1,
+    "versionName": "1.0"
+  },
+  "layers": [
+    {
+      "name": "Nova system",
+      "uuid": "n0va1ay3r5y5",
+      "hide": false,
+      "hideWhenMouse": true,
+      "hideWhenGamepad": true,
+      "visibilityType": "always",
+      "normalButtons": [
+        {
+          "text": {
+            "default": "ESC",
+            "matchQueue": []
+          },
+          "uuid": "n0va0b7n0001",
+          "position": {
+            "x": 166,
+            "y": 230
+          },
+          "buttonSize": {
+            "type": "percentage",
+            "widthDp": 50.0,
+            "heightDp": 50.0,
+            "widthPercentage": 1200,
+            "heightPercentage": 850,
+            "widthReference": "screen_height",
+            "heightReference": "screen_height"
+          },
+          "buttonStyle": "a1f0n0va0004",
+          "textAlignment": "Center",
+          "textBold": true,
+          "textItalic": false,
+          "textUnderline": false,
+          "visibilityType": "always",
+          "clickEvents": [
+            {
+              "type": "key",
+              "key": "GLFW_KEY_ESCAPE"
+            }
+          ],
+          "isSwipple": false,
+          "isPenetrable": false,
+          "isToggleable": false
+        },
+        {
+          "text": {
+            "default": "CHAT",
+            "matchQueue": [
+              {
+                "language_tag": "zh",
+                "value": "聊天"
+              },
+              {
+                "language_tag": "zh-CN",
+                "value": "聊天"
+              }
+            ]
+          },
+          "uuid": "n0va0b7n0002",
+          "position": {
+            "x": 975,
+            "y": 230
+          },
+          "buttonSize": {
+            "type": "percentage",
+            "widthDp": 50.0,
+            "heightDp": 50.0,
+            "widthPercentage": 1200,
+            "heightPercentage": 850,
+            "widthReference": "screen_height",
+            "heightReference": "screen_height"
+          },
+          "buttonStyle": "a1f0n0va0004",
+          "textAlignment": "Center",
+          "textBold": true,
+          "textItalic": false,
+          "textUnderline": false,
+          "visibilityType": "always",
+          "clickEvents": [
+            {
+              "type": "key",
+              "key": "GLFW_KEY_T"
+            }
+          ],
+          "isSwipple": false,
+          "isPenetrable": false,
+          "isToggleable": false
+        },
+        {
+          "text": {
+            "default": "VIEW",
+            "matchQueue": [
+              {
+                "language_tag": "zh",
+                "value": "视角"
+              },
+              {
+                "language_tag": "zh-CN",
+                "value": "视角"
+              }
+            ]
+          },
+          "uuid": "n0va0b7n0003",
+          "position": {
+            "x": 1784,
+            "y": 230
+          },
+          "buttonSize": {
+            "type": "percentage",
+            "widthDp": 50.0,
+            "heightDp": 50.0,
+            "widthPercentage": 1200,
+            "heightPercentage": 850,
+            "widthReference": "screen_height",
+            "heightReference": "screen_height"
+          },
+          "buttonStyle": "a1f0n0va0004",
+          "textAlignment": "Center",
+          "textBold": true,
+          "textItalic": false,
+          "textUnderline": false,
+          "visibilityType": "always",
+          "clickEvents": [
+            {
+              "type": "key",
+              "key": "GLFW_KEY_F5"
+            }
+          ],
+          "isSwipple": false,
+          "isPenetrable": false,
+          "isToggleable": false
+        },
+        {
+          "text": {
+            "default": "LIST",
+            "matchQueue": [
+              {
+                "language_tag": "zh",
+                "value": "列表"
+              },
+              {
+                "language_tag": "zh-CN",
+                "value": "列表"
+              }
+            ]
+          },
+          "uuid": "n0va0b7n0004",
+          "position": {
+            "x": 2592,
+            "y": 230
+          },
+          "buttonSize": {
+            "type": "percentage",
+            "widthDp": 50.0,
+            "heightDp": 50.0,
+            "widthPercentage": 1200,
+            "heightPercentage": 850,
+            "widthReference": "screen_height",
+            "heightReference": "screen_height"
+          },
+          "buttonStyle": "a1f0n0va0004",
+          "textAlignment": "Center",
+          "textBold": true,
+          "textItalic": false,
+          "textUnderline": false,
+          "visibilityType": "always",
+          "clickEvents": [
+            {
+              "type": "key",
+              "key": "GLFW_KEY_TAB"
+            }
+          ],
+          "isSwipple": false,
+          "isPenetrable": false,
+          "isToggleable": false
+        },
+        {
+          "text": {
+            "default": "F3",
+            "matchQueue": []
+          },
+          "uuid": "n0va0b7n0005",
+          "position": {
+            "x": 3401,
+            "y": 230
+          },
+          "buttonSize": {
+            "type": "percentage",
+            "widthDp": 50.0,
+            "heightDp": 50.0,
+            "widthPercentage": 1200,
+            "heightPercentage": 850,
+            "widthReference": "screen_height",
+            "heightReference": "screen_height"
+          },
+          "buttonStyle": "a1f0n0va0004",
+          "textAlignment": "Center",
+          "textBold": true,
+          "textItalic": false,
+          "textUnderline": false,
+          "visibilityType": "always",
+          "clickEvents": [
+            {
+              "type": "key",
+              "key": "GLFW_KEY_F3"
+            }
+          ],
+          "isSwipple": false,
+          "isPenetrable": false,
+          "isToggleable": false
+        },
+        {
+          "text": {
+            "default": "⌨︎",
+            "matchQueue": []
+          },
+          "uuid": "n0va0b7n0006",
+          "position": {
+            "x": 4210,
+            "y": 230
+          },
+          "buttonSize": {
+            "type": "percentage",
+            "widthDp": 50.0,
+            "heightDp": 50.0,
+            "widthPercentage": 1200,
+            "heightPercentage": 850,
+            "widthReference": "screen_height",
+            "heightReference": "screen_height"
+          },
+          "buttonStyle": "a1f0n0va0004",
+          "textAlignment": "Center",
+          "textBold": true,
+          "textItalic": false,
+          "textUnderline": false,
+          "visibilityType": "always",
+          "clickEvents": [
+            {
+              "type": "launcher_event",
+              "key": "launcher.event.switch_ime"
+            }
+          ],
+          "isSwipple": false,
+          "isPenetrable": false,
+          "isToggleable": false
+        }
+      ]
+    },
+    {
+      "name": "Nova HUD toggle",
+      "uuid": "n0va1ay3rhud",
+      "hide": false,
+      "hideWhenMouse": true,
+      "hideWhenGamepad": true,
+      "visibilityType": "in_game",
+      "normalButtons": [
+        {
+          "text": {
+            "default": "HUD",
+            "matchQueue": []
+          },
+          "uuid": "n0va0b7n0010",
+          "position": {
+            "x": 9834,
+            "y": 230
+          },
+          "buttonSize": {
+            "type": "percentage",
+            "widthDp": 50.0,
+            "heightDp": 50.0,
+            "widthPercentage": 1200,
+            "heightPercentage": 850,
+            "widthReference": "screen_height",
+            "heightReference": "screen_height"
+          },
+          "buttonStyle": "a1f0n0va0004",
+          "textAlignment": "Center",
+          "textBold": true,
+          "textItalic": false,
+          "textUnderline": false,
+          "visibilityType": "always",
+          "clickEvents": [
+            {
+              "type": "switch_layer",
+              "key": "n0va1ay3rac7"
+            },
+            {
+              "type": "switch_layer",
+              "key": "n0va1ay3rm0v"
+            }
+          ],
+          "isSwipple": false,
+          "isPenetrable": false,
+          "isToggleable": false
+        }
+      ]
+    },
+    {
+      "name": "Nova actions",
+      "uuid": "n0va1ay3rac7",
+      "hide": false,
+      "hideWhenMouse": true,
+      "hideWhenGamepad": true,
+      "visibilityType": "in_game",
+      "normalButtons": [
+        {
+          "text": {
+            "default": "↑",
+            "matchQueue": []
+          },
+          "uuid": "n0va0b7n0020",
+          "position": {
+            "x": 9773,
+            "y": 9287
+          },
+          "buttonSize": {
+            "type": "percentage",
+            "widthDp": 50.0,
+            "heightDp": 50.0,
+            "widthPercentage": 2150,
+            "heightPercentage": 2150,
+            "widthReference": "screen_height",
+            "heightReference": "screen_height"
+          },
+          "buttonStyle": "a1f0n0va0003",
+          "textAlignment": "Center",
+          "textBold": true,
+          "textItalic": false,
+          "textUnderline": false,
+          "visibilityType": "always",
+          "clickEvents": [
+            {
+              "type": "key",
+              "key": "GLFW_KEY_SPACE"
+            }
+          ],
+          "isSwipple": true,
+          "isPenetrable": false,
+          "isToggleable": false
+        },
+        {
+          "text": {
+            "default": "↓",
+            "matchQueue": []
+          },
+          "uuid": "n0va0b7n0021",
+          "position": {
+            "x": 8248,
+            "y": 9581
+          },
+          "buttonSize": {
+            "type": "percentage",
+            "widthDp": 50.0,
+            "heightDp": 50.0,
+            "widthPercentage": 1650,
+            "heightPercentage": 1650,
+            "widthReference": "screen_height",
+            "heightReference": "screen_height"
+          },
+          "buttonStyle": "a1f0n0va0002",
+          "textAlignment": "Center",
+          "textBold": true,
+          "textItalic": false,
+          "textUnderline": false,
+          "visibilityType": "always",
+          "clickEvents": [
+            {
+              "type": "key",
+              "key": "GLFW_KEY_LEFT_SHIFT"
+            }
+          ],
+          "isSwipple": false,
+          "isPenetrable": false,
+          "isToggleable": true
+        },
+        {
+          "text": {
+            "default": "HIT",
+            "matchQueue": [
+              {
+                "language_tag": "zh",
+                "value": "攻击"
+              },
+              {
+                "language_tag": "zh-CN",
+                "value": "攻击"
+              }
+            ]
+          },
+          "uuid": "n0va0b7n0022",
+          "position": {
+            "x": 9680,
+            "y": 6109
+          },
+          "buttonSize": {
+            "type": "percentage",
+            "widthDp": 50.0,
+            "heightDp": 50.0,
+            "widthPercentage": 1750,
+            "heightPercentage": 1750,
+            "widthReference": "screen_height",
+            "heightReference": "screen_height"
+          },
+          "buttonStyle": "a1f0n0va0001",
+          "textAlignment": "Center",
+          "textBold": true,
+          "textItalic": false,
+          "textUnderline": false,
+          "visibilityType": "always",
+          "clickEvents": [
+            {
+              "type": "launcher_event",
+              "key": "GLFW_MOUSE_BUTTON_LEFT"
+            }
+          ],
+          "isSwipple": false,
+          "isPenetrable": true,
+          "isToggleable": false
+        },
+        {
+          "text": {
+            "default": "USE",
+            "matchQueue": [
+              {
+                "language_tag": "zh",
+                "value": "使用"
+              },
+              {
+                "language_tag": "zh-CN",
+                "value": "使用"
+              }
+            ]
+          },
+          "uuid": "n0va0b7n0023",
+          "position": {
+            "x": 8102,
+            "y": 6275
+          },
+          "buttonSize": {
+            "type": "percentage",
+            "widthDp": 50.0,
+            "heightDp": 50.0,
+            "widthPercentage": 1650,
+            "heightPercentage": 1650,
+            "widthReference": "screen_height",
+            "heightReference": "screen_height"
+          },
+          "buttonStyle": "a1f0n0va0001",
+          "textAlignment": "Center",
+          "textBold": true,
+          "textItalic": false,
+          "textUnderline": false,
+          "visibilityType": "always",
+          "clickEvents": [
+            {
+              "type": "launcher_event",
+              "key": "GLFW_MOUSE_BUTTON_RIGHT"
+            }
+          ],
+          "isSwipple": false,
+          "isPenetrable": true,
+          "isToggleable": false
+        },
+        {
+          "text": {
+            "default": "INV",
+            "matchQueue": [
+              {
+                "language_tag": "zh",
+                "value": "背包"
+              },
+              {
+                "language_tag": "zh-CN",
+                "value": "背包"
+              }
+            ]
+          },
+          "uuid": "n0va0b7n0024",
+          "position": {
+            "x": 9612,
+            "y": 3576
+          },
+          "buttonSize": {
+            "type": "percentage",
+            "widthDp": 50.0,
+            "heightDp": 50.0,
+            "widthPercentage": 1500,
+            "heightPercentage": 1500,
+            "widthReference": "screen_height",
+            "heightReference": "screen_height"
+          },
+          "buttonStyle": "a1f0n0va0001",
+          "textAlignment": "Center",
+          "textBold": true,
+          "textItalic": false,
+          "textUnderline": false,
+          "visibilityType": "always",
+          "clickEvents": [
+            {
+              "type": "key",
+              "key": "GLFW_KEY_E"
+            }
+          ],
+          "isSwipple": false,
+          "isPenetrable": false,
+          "isToggleable": false
+        },
+        {
+          "text": {
+            "default": "DROP",
+            "matchQueue": [
+              {
+                "language_tag": "zh",
+                "value": "丢弃"
+              },
+              {
+                "language_tag": "zh-CN",
+                "value": "丢弃"
+              }
+            ]
+          },
+          "uuid": "n0va0b7n0025",
+          "position": {
+            "x": 8499,
+            "y": 3625
+          },
+          "buttonSize": {
+            "type": "percentage",
+            "widthDp": 50.0,
+            "heightDp": 50.0,
+            "widthPercentage": 1200,
+            "heightPercentage": 1200,
+            "widthReference": "screen_height",
+            "heightReference": "screen_height"
+          },
+          "buttonStyle": "a1f0n0va0004",
+          "textAlignment": "Center",
+          "textBold": true,
+          "textItalic": false,
+          "textUnderline": false,
+          "visibilityType": "always",
+          "clickEvents": [
+            {
+              "type": "key",
+              "key": "GLFW_KEY_Q"
+            }
+          ],
+          "isSwipple": false,
+          "isPenetrable": false,
+          "isToggleable": false
+        },
+        {
+          "text": {
+            "default": "⇄",
+            "matchQueue": []
+          },
+          "uuid": "n0va0b7n0026",
+          "position": {
+            "x": 7548,
+            "y": 3625
+          },
+          "buttonSize": {
+            "type": "percentage",
+            "widthDp": 50.0,
+            "heightDp": 50.0,
+            "widthPercentage": 1200,
+            "heightPercentage": 1200,
+            "widthReference": "screen_height",
+            "heightReference": "screen_height"
+          },
+          "buttonStyle": "a1f0n0va0004",
+          "textAlignment": "Center",
+          "textBold": true,
+          "textItalic": false,
+          "textUnderline": false,
+          "visibilityType": "always",
+          "clickEvents": [
+            {
+              "type": "key",
+              "key": "GLFW_KEY_F"
+            }
+          ],
+          "isSwipple": false,
+          "isPenetrable": false,
+          "isToggleable": false
+        }
+      ]
+    },
+    {
+      "name": "Nova move",
+      "uuid": "n0va1ay3rm0v",
+      "hide": false,
+      "hideWhenMouse": true,
+      "hideWhenGamepad": true,
+      "visibilityType": "in_game",
+      "joystickButtons": [
+        {
+          "uuid": "n0va0j0y0001",
+          "position": {
+            "x": 307,
+            "y": 9183
+          },
+          "sizeType": "percentage",
+          "sizeDp": 200.0,
+          "sizePercentage": 4000,
+          "visibilityType": "in_game",
+          "joystickStyleId": "a1f0n0va0010",
+          "deadZoneRatio": 0.2,
+          "lockThreshold": 0.35,
+          "canLock": true,
+          "triggerMode": "drag",
+          "directionEvents": {
+            "north": [
+              {
+                "type": "key",
+                "key": "GLFW_KEY_W"
+              }
+            ],
+            "north_east": [
+              {
+                "type": "key",
+                "key": "GLFW_KEY_W"
+              },
+              {
+                "type": "key",
+                "key": "GLFW_KEY_D"
+              }
+            ],
+            "north_west": [
+              {
+                "type": "key",
+                "key": "GLFW_KEY_W"
+              },
+              {
+                "type": "key",
+                "key": "GLFW_KEY_A"
+              }
+            ],
+            "south": [
+              {
+                "type": "key",
+                "key": "GLFW_KEY_S"
+              }
+            ],
+            "south_east": [
+              {
+                "type": "key",
+                "key": "GLFW_KEY_S"
+              },
+              {
+                "type": "key",
+                "key": "GLFW_KEY_D"
+              }
+            ],
+            "south_west": [
+              {
+                "type": "key",
+                "key": "GLFW_KEY_S"
+              },
+              {
+                "type": "key",
+                "key": "GLFW_KEY_A"
+              }
+            ],
+            "east": [
+              {
+                "type": "key",
+                "key": "GLFW_KEY_D"
+              }
+            ],
+            "west": [
+              {
+                "type": "key",
+                "key": "GLFW_KEY_A"
+              }
+            ]
+          },
+          "lockEvents": [
+            {
+              "type": "key",
+              "key": "GLFW_KEY_LEFT_CONTROL"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "styles": [
+    {
+      "name": "Nova Frost",
+      "uuid": "a1f0n0va0001",
+      "animateSwap": false,
+      "commonStyle": true,
+      "lightStyle": {
+        "alpha": 1.0,
+        "pressedAlpha": 1.0,
+        "backgroundColor": 1712460308,
+        "pressedBackgroundColor": 3656906741,
+        "contentColor": 4294967295,
+        "pressedContentColor": 4279111184,
+        "borderWidth": 2,
+        "pressedBorderWidth": 2,
+        "borderColor": 1090519039,
+        "pressedBorderColor": 4294967295,
+        "borderRadius": {
+          "topStart": 100.0,
+          "topEnd": 100.0,
+          "bottomEnd": 100.0,
+          "bottomStart": 100.0
+        },
+        "pressedBorderRadius": {
+          "topStart": 100.0,
+          "topEnd": 100.0,
+          "bottomEnd": 100.0,
+          "bottomStart": 100.0
+        },
+        "fontSize": 15,
+        "pressedFontSize": 15
+      },
+      "darkStyle": {
+        "alpha": 1.0,
+        "pressedAlpha": 1.0,
+        "backgroundColor": 1712460308,
+        "pressedBackgroundColor": 3656906741,
+        "contentColor": 4294967295,
+        "pressedContentColor": 4279111184,
+        "borderWidth": 2,
+        "pressedBorderWidth": 2,
+        "borderColor": 1090519039,
+        "pressedBorderColor": 4294967295,
+        "borderRadius": {
+          "topStart": 100.0,
+          "topEnd": 100.0,
+          "bottomEnd": 100.0,
+          "bottomStart": 100.0
+        },
+        "pressedBorderRadius": {
+          "topStart": 100.0,
+          "topEnd": 100.0,
+          "bottomEnd": 100.0,
+          "bottomStart": 100.0
+        },
+        "fontSize": 15,
+        "pressedFontSize": 15
+      }
+    },
+    {
+      "name": "Nova Frost Large",
+      "uuid": "a1f0n0va0002",
+      "animateSwap": false,
+      "commonStyle": true,
+      "lightStyle": {
+        "alpha": 1.0,
+        "pressedAlpha": 1.0,
+        "backgroundColor": 1712460308,
+        "pressedBackgroundColor": 3656906741,
+        "contentColor": 4294967295,
+        "pressedContentColor": 4279111184,
+        "borderWidth": 2,
+        "pressedBorderWidth": 2,
+        "borderColor": 1090519039,
+        "pressedBorderColor": 4294967295,
+        "borderRadius": {
+          "topStart": 100.0,
+          "topEnd": 100.0,
+          "bottomEnd": 100.0,
+          "bottomStart": 100.0
+        },
+        "pressedBorderRadius": {
+          "topStart": 100.0,
+          "topEnd": 100.0,
+          "bottomEnd": 100.0,
+          "bottomStart": 100.0
+        },
+        "fontSize": 20,
+        "pressedFontSize": 20
+      },
+      "darkStyle": {
+        "alpha": 1.0,
+        "pressedAlpha": 1.0,
+        "backgroundColor": 1712460308,
+        "pressedBackgroundColor": 3656906741,
+        "contentColor": 4294967295,
+        "pressedContentColor": 4279111184,
+        "borderWidth": 2,
+        "pressedBorderWidth": 2,
+        "borderColor": 1090519039,
+        "pressedBorderColor": 4294967295,
+        "borderRadius": {
+          "topStart": 100.0,
+          "topEnd": 100.0,
+          "bottomEnd": 100.0,
+          "bottomStart": 100.0
+        },
+        "pressedBorderRadius": {
+          "topStart": 100.0,
+          "topEnd": 100.0,
+          "bottomEnd": 100.0,
+          "bottomStart": 100.0
+        },
+        "fontSize": 20,
+        "pressedFontSize": 20
+      }
+    },
+    {
+      "name": "Nova Accent",
+      "uuid": "a1f0n0va0003",
+      "animateSwap": false,
+      "commonStyle": true,
+      "lightStyle": {
+        "alpha": 1.0,
+        "pressedAlpha": 1.0,
+        "backgroundColor": 1712460308,
+        "pressedBackgroundColor": 4294241914,
+        "contentColor": 4294241914,
+        "pressedContentColor": 4279111184,
+        "borderWidth": 2,
+        "pressedBorderWidth": 2,
+        "borderColor": 1509224058,
+        "pressedBorderColor": 4294241914,
+        "borderRadius": {
+          "topStart": 100.0,
+          "topEnd": 100.0,
+          "bottomEnd": 100.0,
+          "bottomStart": 100.0
+        },
+        "pressedBorderRadius": {
+          "topStart": 100.0,
+          "topEnd": 100.0,
+          "bottomEnd": 100.0,
+          "bottomStart": 100.0
+        },
+        "fontSize": 22,
+        "pressedFontSize": 22
+      },
+      "darkStyle": {
+        "alpha": 1.0,
+        "pressedAlpha": 1.0,
+        "backgroundColor": 1712460308,
+        "pressedBackgroundColor": 4294241914,
+        "contentColor": 4294241914,
+        "pressedContentColor": 4279111184,
+        "borderWidth": 2,
+        "pressedBorderWidth": 2,
+        "borderColor": 1509224058,
+        "pressedBorderColor": 4294241914,
+        "borderRadius": {
+          "topStart": 100.0,
+          "topEnd": 100.0,
+          "bottomEnd": 100.0,
+          "bottomStart": 100.0
+        },
+        "pressedBorderRadius": {
+          "topStart": 100.0,
+          "topEnd": 100.0,
+          "bottomEnd": 100.0,
+          "bottomStart": 100.0
+        },
+        "fontSize": 22,
+        "pressedFontSize": 22
+      }
+    },
+    {
+      "name": "Nova System",
+      "uuid": "a1f0n0va0004",
+      "animateSwap": false,
+      "commonStyle": true,
+      "lightStyle": {
+        "alpha": 1.0,
+        "pressedAlpha": 1.0,
+        "backgroundColor": 1192366612,
+        "pressedBackgroundColor": 3656906741,
+        "contentColor": 4294967295,
+        "pressedContentColor": 4279111184,
+        "borderWidth": 1,
+        "pressedBorderWidth": 1,
+        "borderColor": 1090519039,
+        "pressedBorderColor": 4294967295,
+        "borderRadius": {
+          "topStart": 100.0,
+          "topEnd": 100.0,
+          "bottomEnd": 100.0,
+          "bottomStart": 100.0
+        },
+        "pressedBorderRadius": {
+          "topStart": 100.0,
+          "topEnd": 100.0,
+          "bottomEnd": 100.0,
+          "bottomStart": 100.0
+        },
+        "fontSize": 11,
+        "pressedFontSize": 11
+      },
+      "darkStyle": {
+        "alpha": 1.0,
+        "pressedAlpha": 1.0,
+        "backgroundColor": 1192366612,
+        "pressedBackgroundColor": 3656906741,
+        "contentColor": 4294967295,
+        "pressedContentColor": 4279111184,
+        "borderWidth": 1,
+        "pressedBorderWidth": 1,
+        "borderColor": 1090519039,
+        "pressedBorderColor": 4294967295,
+        "borderRadius": {
+          "topStart": 100.0,
+          "topEnd": 100.0,
+          "bottomEnd": 100.0,
+          "bottomStart": 100.0
+        },
+        "pressedBorderRadius": {
+          "topStart": 100.0,
+          "topEnd": 100.0,
+          "bottomEnd": 100.0,
+          "bottomStart": 100.0
+        },
+        "fontSize": 11,
+        "pressedFontSize": 11
+      }
+    }
+  ],
+  "joystickStyles": [
+    {
+      "name": "Nova Frost Stick",
+      "uuid": "a1f0n0va0010",
+      "commonStyle": true,
+      "lightStyle": {
+        "alpha": 1.0,
+        "backgroundColor": 1376915988,
+        "joystickColor": 3656906741,
+        "joystickCanLockColor": 4294241914,
+        "joystickLockedColor": 4294928922,
+        "lockMarkColor": 4294967295,
+        "borderWidthRatio": 3,
+        "borderColor": 1090519039,
+        "backgroundShape": 50,
+        "joystickShape": 50,
+        "joystickSize": 0.42
+      },
+      "darkStyle": {
+        "alpha": 1.0,
+        "backgroundColor": 1376915988,
+        "joystickColor": 3656906741,
+        "joystickCanLockColor": 4294241914,
+        "joystickLockedColor": 4294928922,
+        "lockMarkColor": 4294967295,
+        "borderWidthRatio": 3,
+        "borderColor": 1090519039,
+        "backgroundShape": 50,
+        "joystickShape": 50,
+        "joystickSize": 0.42
+      }
+    }
+  ],
+  "editorVersion": 12
+}
