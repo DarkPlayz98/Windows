@@ -1,0 +1,19 @@
+NovaLauncher bundled graphics driver
+====================================
+
+Mesa Turnip 26.2.3 (Vulkan driver for Qualcomm Adreno GPUs)
+  Build:   "Stable Turnip v2" by whitebelyash, released 2026-09-19
+           https://github.com/whitebelyash/AdrenoToolsDrivers/releases/tag/stu_v2
+           file stable-turnip-V2.zip, SHA-256
+           426846964f9b9c3f182b9298a805e85c1f062a590f622cf4ddc9b0b5934a581e
+           (libvulkan_freedreno.so SHA-256
+           c2dc3ff00a1016bfc96e1513a7b0e21b92ea79d33fc8076b34e5fa70b0af8e9e)
+  Source:  https://github.com/whitebelyash/mesa-unified (branch turnip/26.2,
+           Mesa 26.2.3, git fbc44a3bcc)
+  Upstream: Mesa 3D, https://mesa3d.org
+  Licence: MIT (the core Mesa licence; see MESA-MIT.txt). Individual Mesa
+           source files carry their own SPDX identifiers.
+
+NovaLauncher's build downloads this file at build time, checks the SHA-256 above,
+and ships the unmodified library inside the APK. It is offered only on Adreno GPUs,
+as an extra choice next to the Turnip 24.3.4 that ZalithLauncher2 2.9 bundles.
