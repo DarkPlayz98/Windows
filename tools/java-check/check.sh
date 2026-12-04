@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Compile-checks patches/NovaModMenu.java without a full Android/Gradle build:
+# Compile-checks patches/NovaModMenu.java and patches/java/*.java without a full Android/Gradle build:
 # real android.jar (API 36) + real androidx/kotlin jars + stubs of the few upstream
 # ZalithLauncher2 classes the dashboard calls (signatures mirror their Kotlin sources
 # at the commit pinned in the workflow). Requires: javac 17+, curl, unzip.
@@ -25,7 +25,7 @@ fetch $M/org/jetbrains/kotlin/kotlin-stdlib/2.2.0/kotlin-stdlib-2.2.0.jar kotlin
 fetch $M/org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.10.2/kotlinx-coroutines-core-jvm-1.10.2.jar coroutines.jar
 CP=$(ls "$C"/*.jar | tr '\n' ':')
 rm -rf "$C/out" "$C/src"; mkdir -p "$C/out" "$C/src/com/movtery/zalithlauncher/nova"
-cp ../../patches/NovaModMenu.java "$C/src/com/movtery/zalithlauncher/nova/"
+cp ../../patches/NovaModMenu.java ../../patches/java/*.java "$C/src/com/movtery/zalithlauncher/nova/"
 javac -source 17 -target 17 -Xlint:-options -Xlint:unchecked -Werror -nowarn -cp "$CP" -d "$C/out" \
   $(find stubs "$C/src" -name '*.java') 2>&1 | grep -v 'LIBRARY_GROUP_PREFIX\|RestrictTo\$Scope' || true
 test -f "$C/out/com/movtery/zalithlauncher/nova/NovaModMenu.class" && echo "NovaModMenu.java: COMPILE OK"
