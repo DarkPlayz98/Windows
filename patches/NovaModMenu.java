@@ -11,30 +11,35 @@
  *    Modrinth/CurseForge browser, advanced settings) stay upstream's own and are
  *    re-themed by the patcher; when the user backs out of them, Nova returns.
  *  - It never touches accounts, sign-in, ownership or demo checks. Play sends the
- *    same Launch.Game event that upstream's own Play button sends, so upstream's
- *    account / ownership handling applies as normal. Signing in always goes
- *    through upstream's Microsoft login screen.
- *  - Music is the original beats generated at build time, files the user picks with
- *    the system file picker, or the Jamendo radio: Creative Commons tracks streamed
- *    through Jamendo's official API, shown with artist and licence for attribution.
+ *    same Launch.Game event that upstream's own Play button sends, and a saved server's
+ *    Join sends upstream's own Launch.PlayServer event (upstream adds --quickPlayMultiplayer
+ *    or --server/--port), so upstream's account / ownership handling applies as normal.
+ *    Signing in always goes through upstream's Microsoft login screen.
+ *  - Home: Minecraft news (Mojang's public launcher feeds), Sodium/Iris update checks
+ *    (Modrinth, by file hash) and quick-join for the saved servers of the selected version
+ *    (servers.dat). See NovaFeeds.java. Nothing refreshes while the game runs.
+ *  - Music: the songs already on the phone (MediaStore), played by NovaMusicService with a
+ *    MediaSession and a media notification, so they keep playing during the game. The audio
+ *    permission is asked for only when the Music tab is opened. No streaming of any kind.
  *  - Button clicks: the game's own click from assets the user already downloaded,
  *    else Nova's original synthesised click. No Mojang asset ships in the APK.
- *  - Visual style ("editorial glass"): a full-bleed original voxel-landscape photo
- *    (generated art, no game textures), huge condensed uppercase headlines (Anton, OFL),
- *    Inter (OFL) body text, a white pill navigation bar, black pill call-to-action with a
- *    round arrow button, white square blocks with small orange dot accents, and dark
- *    translucent "frosted" cards over thin grid lines. Frosting is a static translucent
- *    fill plus a once-downscaled copy of the art; nothing blurs live.
+ *  - Visual style: a static dark grainy teal-to-mist background (original art,
+ *    assets/nova_art/nova_bg.webp), the original NOVA wordmark (heavy rounded letters with
+ *    an ink-blot melt), a thin blue-to-purple announcement bar with the latest news, clean
+ *    geometric headlines (Space Grotesk, OFL) whose second line carries a blue-to-purple
+ *    gradient, Inter (OFL) body text, and small rectangular navy / white buttons with an
+ *    arrow. Cards are a static translucent teal fill; nothing blurs or animates live.
  *  - Performance: GPU vendor detection (GL_RENDERER via a 1x1 EGL pbuffer, falling back to
- *    Build.SOC_MANUFACTURER) picks per-vendor defaults, and a Battery / Balanced / Shaders
- *    preset sets resolution scale, RAM, JVM GC flags and MobileGlues' shader cache through
- *    upstream's own settings. One-tap Modrinth installs (Sodium, Iris, light shader packs)
- *    download at runtime from Modrinth's API and are hash-checked; nothing is bundled.
+ *    Build.SOC_MANUFACTURER) picks per-vendor defaults. Battery / Balanced / Shaders presets
+ *    change the resolution scale (and RAM for Shaders) through upstream's own settings;
+ *    everything else stays at upstream's defaults. One-tap Modrinth installs (Sodium, Iris,
+ *    light shader packs) download at runtime and are hash-checked; nothing is bundled.
  *
  * Licensed under GPL-3.0, like Zalith Launcher 2.
  */
 package com.movtery.zalithlauncher.nova;
 
+import android.Manifest;
 import android.app.ActivityManager;
 import android.app.Activity;
 import android.app.Application;
@@ -42,9 +47,9 @@ import android.app.Dialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.content.res.AssetFileDescriptor;
 import android.content.res.ColorStateList;
-import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
@@ -61,9 +66,6 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.media.AudioAttributes;
-import android.media.AudioFocusRequest;
-import android.media.AudioManager;
-import android.media.MediaPlayer;
 import android.media.SoundPool;
 import android.net.Uri;
 import android.opengl.EGL14;
@@ -77,23 +79,20 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
-import android.provider.OpenableColumns;
-import android.text.InputType;
+import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
-import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
-import android.view.inputmethod.EditorInfo;
-import android.view.inputmethod.InputMethodManager;
-import android.widget.EditText;
+import android.widget.BaseAdapter;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
+import android.widget.ListView;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.Switch;
@@ -108,7 +107,6 @@ import androidx.lifecycle.ViewModelProvider;
 import androidx.lifecycle.ViewModelStoreOwner;
 import androidx.savedstate.SavedStateRegistry;
 
-import com.movtery.zalithlauncher.BuildConfig;
 import com.movtery.zalithlauncher.game.account.Account;
 import com.movtery.zalithlauncher.game.account.AccountUtilsKt;
 import com.movtery.zalithlauncher.game.account.AccountsManager;
@@ -122,8 +120,10 @@ import com.movtery.zalithlauncher.game.renderer.Renderers;
 import com.movtery.zalithlauncher.game.version.installed.Version;
 import com.movtery.zalithlauncher.game.version.installed.VersionsManager;
 import com.movtery.zalithlauncher.game.version.installed.utils.VersionCompareKt;
+import com.movtery.zalithlauncher.setting.ControlSettings;
 import com.movtery.zalithlauncher.setting.GameSettings;
 import com.movtery.zalithlauncher.setting.RendererSettings;
+import com.movtery.zalithlauncher.setting.enums.MouseControlMode;
 import com.movtery.zalithlauncher.setting.enums.ResolutionRule;
 import com.movtery.zalithlauncher.setting.unit.NullableIntSettingUnit;
 import com.movtery.zalithlauncher.setting.unit._NumbersKt;
@@ -139,63 +139,60 @@ import com.movtery.zalithlauncher.viewmodel.ScreenBackStackViewModel;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.BufferedReader;
 import java.io.File;
-import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Set;
+import java.util.Map;
 
 import kotlin.reflect.KClass;
 
 public final class NovaModMenu {
     private static final String TAG = "NovaLauncher";
     private static final String PREFS = "nova_launcher_prefs";
-    private static final String KEY_USER_TRACKS = "user_tracks";
     private static final String STATE_KEY = "nova_dashboard";
     /** Where this build's corresponding source lives (GPL-3.0 source offer). */
     static final String SOURCE_URL = "https://github.com/sniff-yt/Windows";
     private static final String UPSTREAM_URL = "https://github.com/ZalithLauncher/ZalithLauncher2";
     private static final String LICENSE_URL = "https://www.gnu.org/licenses/gpl-3.0.html";
-    private static final String DISPLAY_FONT_ASSET = "nova_fonts/Anton-Regular.ttf";
+    private static final String DISPLAY_FONT_ASSET = "nova_fonts/SpaceGrotesk-Variable.ttf";
     private static final String BODY_FONT_ASSET = "nova_fonts/Inter-Variable.ttf";
-    static final String HERO_ASSET = "nova_art/nova_hero.webp";
+    static final String BG_ASSET = "nova_art/nova_bg.webp";
+    static final String WORDMARK_ASSET = "nova_art/nova_wordmark.png";
     /** Minecraft release the renderer picker marks support for (from each renderer's own version range). */
     static final String MC_HINT_VERSION = "26.3";
 
     // ------------------------------------------------------------------
-    // Theme: photo hero, white pills, black CTA, orange dots, dark frosted cards.
+    // Theme: grainy dark teal, white type, one blue-to-purple accent, navy / white buttons.
     // ------------------------------------------------------------------
-    static final int INK = 0xFF0E0E10;          // black pill / text on white
+    static final int INK = 0xFF07141A;          // text on white buttons
     static final int WHITE = 0xFFFFFFFF;
-    static final int CREAM = 0xFFFBF7E6;
-    static final int GLOW = 0xFFF4EE7A;         // soft yellow from the sky glow
-    static final int ORANGE = 0xFFFF6A1A;       // small dot accents
-    static final int CARD = 0xA6141416;         // dark translucent card (65%)
-    static final int CARD_HI = 0xC21C1C20;      // selected / pressed card
-    static final int GLASS = 0x29FFFFFF;        // light frosted chip on dark
-    static final int STROKE = 0x29FFFFFF;
-    static final int GRID = 0x1FFFFFFF;
-    static final int TEXT = 0xFFF7F7F5;
-    static final int TEXT_2 = 0xC7F7F7F5;
-    static final int TEXT_3 = 0x8CF7F7F5;
-    static final int INK_2 = 0x990E0E10;
-    static final int DANGER = 0xFFFF6B5E;
+    static final int NAVY = 0xFF101C40;         // primary button
+    static final int BLUE = 0xFF5B8CFF;         // gradient start
+    static final int PURPLE = 0xFFA66BFF;       // gradient end
+    static final int ACCENT = 0xFFB4C8FF;       // values, selected states (light periwinkle)
+    static final int CARD = 0xB8061A1D;         // translucent dark teal card
+    static final int CARD_HI = 0xE00B2A2F;      // selected / pressed card
+    static final int GLASS = 0x1FFFFFFF;        // light chip on dark
+    static final int STROKE = 0x2EFFFFFF;
+    static final int TEXT = 0xFFF4F7F6;
+    static final int TEXT_2 = 0xD1F4F7F6;
+    static final int TEXT_3 = 0xA3F4F7F6;
+    static final int INK_2 = 0xA607141A;
+    static final int DANGER = 0xFFFF7A70;
 
     // Type scale (sp)
-    static final float T_DISPLAY = 96f;   // Anton hero lines (wide screens)
-    static final float T_PAGE = 44f;      // Anton page titles
-    static final float T_CARD = 20f;      // Anton card titles
+    static final float T_PAGE = 30f;      // Space Grotesk page titles
+    static final float T_CARD = 16f;      // Space Grotesk card titles
     static final float T_TITLE = 15f;
     static final float T_BODY = 14f;
     static final float T_LABEL = 13f;
     static final float T_CAPTION = 11.5f;
     static final float T_OVERLINE = 10.5f;
 
-    private static Typeface displayFont, bodyFont, bodyMedium, bodySemi;
+    private static Typeface displayFont, displayMedium, bodyFont, bodyMedium, bodySemi;
 
     private NovaModMenu() {}
 
@@ -213,36 +210,30 @@ public final class NovaModMenu {
         }
     }
 
-    /** Anton (SIL OFL 1.1): condensed display face for headlines. */
-    static Typeface display(Context c) {
+    /** Space Grotesk (SIL OFL 1.1, variable): 700 for headlines, 500 for small display text. */
+    static Typeface display(Context c, int weight) {
         if (displayFont == null) {
-            try {
-                displayFont = Typeface.createFromAsset(c.getAssets(), DISPLAY_FONT_ASSET);
-            } catch (Throwable t) {
-                Log.w(TAG, "Display font missing, falling back to condensed sans", t);
-                displayFont = Typeface.create("sans-serif-condensed", Typeface.BOLD);
-            }
+            displayFont = variable(c, DISPLAY_FONT_ASSET, "'wght' 700", Typeface.create("sans-serif", Typeface.BOLD));
+            displayMedium = variable(c, DISPLAY_FONT_ASSET, "'wght' 500", Typeface.create("sans-serif-medium", Typeface.NORMAL));
         }
-        return displayFont;
+        return weight >= 600 ? displayFont : displayMedium;
     }
 
     /** Inter (SIL OFL 1.1, variable): 400 regular, 500 medium, 600 semibold. */
     static Typeface body(Context c, int weight) {
         if (bodyFont == null) {
-            bodyFont = inter(c, 400, Typeface.DEFAULT);
-            bodyMedium = inter(c, 500, Typeface.create("sans-serif-medium", Typeface.NORMAL));
-            bodySemi = inter(c, 600, Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            bodyFont = variable(c, BODY_FONT_ASSET, "'wght' 400, 'opsz' 14", Typeface.DEFAULT);
+            bodyMedium = variable(c, BODY_FONT_ASSET, "'wght' 500, 'opsz' 14", Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            bodySemi = variable(c, BODY_FONT_ASSET, "'wght' 600, 'opsz' 14", Typeface.create("sans-serif-medium", Typeface.NORMAL));
         }
         return weight >= 600 ? bodySemi : weight >= 500 ? bodyMedium : bodyFont;
     }
 
-    private static Typeface inter(Context c, int weight, Typeface fallback) {
+    private static Typeface variable(Context c, String asset, String settings, Typeface fallback) {
         try {
-            return new Typeface.Builder(c.getAssets(), BODY_FONT_ASSET)
-                    .setFontVariationSettings("'wght' " + weight + ", 'opsz' 14")
-                    .build();
+            return new Typeface.Builder(c.getAssets(), asset).setFontVariationSettings(settings).build();
         } catch (Throwable t) {
-            Log.w(TAG, "Body font missing, using the system sans", t);
+            Log.w(TAG, "Font missing: " + asset + ", using the system sans", t);
             return fallback;
         }
     }
@@ -261,7 +252,8 @@ public final class NovaModMenu {
         private int currentPage = PAGE_HOME;
         private boolean visible = false;
         private Boolean compact = null;
-        private int heroSp = 0;                 // headline size, fitted to the screen height
+        private int heroSp = 0;                 // headline size, fitted to the screen
+        private boolean homeTight = false;      // landscape phone: fewer rows so Servers stays on screen
         private int sizedW = 0, sizedH = 0;
         private ScreenBackStackViewModel navVm;
 
@@ -271,29 +263,26 @@ public final class NovaModMenu {
         private int ticks = 0;
 
         // Views refreshed from upstream state
-        private TextView heroLine1, heroLine2, heroBody, statusText, playSub, versionBlockText;
-        private TextView chipInitial, perfValue;
+        private TextView announceText;
+        private TextView heroLine1, heroLine2, heroBody, statusText, playLabel, versionButtonText, engineLine;
+        private TextView accountButtonText;
         private View signInButton;
-        private TextView engineRenderer, engineDriver, engineMemory;
-        private TextView npTitle, npSub;
-        private NovaIcon npPlayIcon;
-        private Visualizer npViz;
-        private LinearLayout musicList, versionList, accountList, settingsBody, kitList;
+        private LinearLayout newsList, modsList, serverList;
+        private TextView serversHeader;
+        private LinearLayout versionList, accountList, settingsBody, kitList;
         private TextView kitHeader;
-        // Jamendo radio state (kept across layout rebuilds)
-        private LinearLayout radioList;
-        private TextView radioStatus;
-        private EditText radioSearch;
-        private final List<TextView> radioChips = new ArrayList<>();
-        private List<Music.Track> radioResults = new ArrayList<>();
-        private String radioChip = null;          // selected genre chip label, null for a search
-        private String radioMessage = null;       // error / empty message
-        private boolean radioLoading = false;
-        private String versionSig = "", accountSig = "";
+        // Music page
+        private TextView npTitle, npSub, shuffleLabel;
+        private NovaIcon npPlayIcon;
+        private LinearLayout musicGate;
+        private ListView songList;
+        private SongAdapter songAdapter;
+        private String versionSig = "", accountSig = "", serversSig = "";
 
-        private ActivityResultLauncher<String[]> pickMusic;
+        private ActivityResultLauncher<String> audioPermission;
         private Application.ActivityLifecycleCallbacks lifecycle;
-        private final Runnable musicListener = this::refreshMusicViews;
+        private final NovaMusicService.Listener musicListener = this::refreshMusicViews;
+        private final NovaFeeds.Listener feedsListener = this::refreshFeeds;
         private final Runnable kitListener = this::refreshKit;
         private Dialog activeDialog;
         private boolean disposed = false;
@@ -330,15 +319,22 @@ public final class NovaModMenu {
             }
 
             Context app = activity.getApplicationContext();
-            Music.init(app);
+            NovaMusicService.Player.init(app);
             Sfx.init(app);
             Perf.init(app);
             Kit.init(app);
+            NovaFeeds.init(app, Kit.userAgent());
             ControlsSetup.addNovaLayoutOnce(app);
-            pickMusic = activity.getActivityResultRegistry().register(
-                    "nova_pick_music",
-                    new ActivityResultContracts.OpenMultipleDocuments(),
-                    this::onMusicPicked);
+            ControlsSetup.applyTapToClickOnce(app);
+            audioPermission = activity.getActivityResultRegistry().register(
+                    "nova_audio_permission",
+                    new ActivityResultContracts.RequestPermission(),
+                    granted -> {
+                        if (disposed) return;
+                        if (granted) NovaMusicService.Player.loadLibrary();
+                        else prefs.edit().putBoolean("music_permission_asked", true).apply();
+                        refreshMusicViews();
+                    });
             registerLifecycle();
 
             // Let upstream finish setContent first, then layer on top of it.
@@ -367,15 +363,18 @@ public final class NovaModMenu {
                     if (a != activity) return;
                     paused = false;
                     Sfx.refresh(); // pick up the game's click once its assets are downloaded
-                    if (visible) refreshState();
+                    if (visible) {
+                        refreshState();
+                        refreshFeedSources(false);
+                    }
                     startTicking();
                 }
                 @Override public void onActivityPaused(Activity a) {
-                    // Covers launching the game (VMActivity) and leaving the app.
+                    // Covers launching the game (VMActivity) and leaving the app. Music keeps
+                    // playing (it lives in NovaMusicService); the home stops all of its own work.
                     if (a != activity) return;
                     paused = true;
                     handler.removeCallbacks(tickRunnable);
-                    Music.pause();
                 }
                 @Override public void onActivityStopped(Activity a) {}
                 @Override public void onActivitySaveInstanceState(Activity a, Bundle b) {}
@@ -390,20 +389,20 @@ public final class NovaModMenu {
             if (disposed) return;
             disposed = true;
             handler.removeCallbacksAndMessages(null);
-            Music.removeListener(musicListener);
+            NovaMusicService.Player.removeListener(musicListener);
+            NovaFeeds.removeListener(feedsListener);
             Kit.removeListener(kitListener);
             Perf.removeListener(perfListener);
             dismissDialog();
-            if (pickMusic != null) pickMusic.unregister();
+            if (audioPermission != null) audioPermission.unregister();
             backCallback.remove();
             try {
                 activity.getSavedStateRegistry().unregisterSavedStateProvider(STATE_KEY);
             } catch (Throwable ignored) {}
             if (lifecycle != null) activity.getApplication().unregisterActivityLifecycleCallbacks(lifecycle);
             if (root != null) root.releaseArt();
-            // The player is process-wide so it survives a recreate; free it when the launcher
-            // really goes away.
-            if (activity.isFinishing() && !activity.isChangingConfigurations()) Music.shutdown();
+            // The music player is process-wide and owned by NovaMusicService, so songs keep
+            // playing after the launcher activity finishes (it does when the game starts).
         }
 
         private final Runnable perfListener = () -> {
@@ -420,6 +419,7 @@ public final class NovaModMenu {
             boolean wasVisible = visible;
             visible = true;
             refreshState();
+            refreshFeedSources(false);
             root.setVisibility(View.VISIBLE);
             root.requestApplyInsets();
             if (!wasVisible) {
@@ -431,7 +431,6 @@ public final class NovaModMenu {
             backCallback.remove();
             activity.getOnBackPressedDispatcher().addCallback(activity, backCallback);
             backCallback.setEnabled(true);
-            if (npViz != null) npViz.invalidate();
             if (currentPage != PAGE_HOME) showPage(currentPage, false);
             startTicking();
         }
@@ -516,39 +515,44 @@ public final class NovaModMenu {
                     l = insets.getSystemWindowInsetLeft(); t = insets.getSystemWindowInsetTop();
                     r = insets.getSystemWindowInsetRight(); b = insets.getSystemWindowInsetBottom();
                 }
-                v.setPadding(dp(22) + l, dp(12) + t, dp(22) + r, dp(12) + b);
+                v.setPadding(dp(22) + l, dp(8) + t, dp(22) + r, dp(10) + b);
                 return insets;
             });
             content.addView(root, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             root.requestApplyInsets();
 
-            Music.addListener(musicListener);
+            NovaMusicService.Player.addListener(musicListener);
+            NovaFeeds.addListener(feedsListener);
             Kit.addListener(kitListener);
             Perf.addListener(perfListener);
             rebuildContent();
         }
 
-        /**
-         * Wide vs compact by width; the headline size by the height that is left once the
-         * top bar, the action row and the cards are placed (so the home fits without scrolling).
-         */
+        /** Wide vs compact by width; the headline size by the space that is left. */
         private void onRootSizeChanged(int widthPx, int heightPx) {
             if (disposed || root == null) return;
-            // The soft keyboard (radio search) shrinks the height at the same width: don't
-            // rebuild for that, or the text field would lose focus mid-typing.
+            // The soft keyboard shrinks the height at the same width: don't rebuild for that.
             if (widthPx == sizedW && heightPx < sizedH) return;
             sizedW = widthPx;
             sizedH = heightPx;
             float d = activity.getResources().getDisplayMetrics().density;
-            float fs = activity.getResources().getConfiguration().fontScale;
-            boolean nowCompact = widthPx / d < 820;
+            float fs = Math.max(1f, activity.getResources().getConfiguration().fontScale);
+            boolean nowCompact = widthPx / d < 720;
             float hDp = (heightPx - root.getPaddingTop() - root.getPaddingBottom()) / d;
-            int size = Math.round((hDp - 250f) / (2.2f * Math.max(1f, fs)) / 4f) * 4;
-            size = Math.max(44, Math.min(nowCompact ? 72 : 104, size));
-            if (compact == null || compact != nowCompact || size != heroSp) {
+            float wDp = (widthPx - root.getPaddingLeft() - root.getPaddingRight()) / d;
+            // Two headline lines plus copy, buttons and the status lines must fit beside the cards on a
+            // phone in landscape: bars 74 + paddings 24 + overline/body/buttons/status about 186 dp,
+            // and each Space Grotesk line is about 1.28x its size (checked on a rendered 873x393 preview).
+            float byHeight = (hDp - 284f) / (2.56f * fs);
+            float byWidth = (nowCompact ? wDp : wDp * 0.54f) / (11.5f * fs) * 1.0f;
+            int size = Math.round(Math.min(byHeight, byWidth) / 2f) * 2;
+            size = Math.max(24, Math.min(nowCompact ? 40 : 52, size));
+            boolean tight = !nowCompact && hDp < 440f;
+            if (compact == null || compact != nowCompact || size != heroSp || tight != homeTight) {
                 compact = nowCompact;
                 heroSp = size;
+                homeTight = tight;
                 rebuildContent();
             }
         }
@@ -561,9 +565,12 @@ public final class NovaModMenu {
             tabs.clear();
             versionSig = "";
             accountSig = "";
+            serversSig = "";
 
             LinearLayout col = vCol();
             root.addView(col, matchParent());
+            col.addView(buildAnnouncementBar(), new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(26)));
             col.addView(buildTopBar(isCompact), new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
 
@@ -578,57 +585,73 @@ public final class NovaModMenu {
 
             showPage(currentPage, false);
             refreshState();
+            refreshFeeds();
             refreshMusicViews();
         }
 
-        // ---------------- Top bar: wordmark, white pill nav, round account button ----------------
+        // ---------------- Announcement bar: the latest Minecraft headline ----------------
+        private View buildAnnouncementBar() {
+            LinearLayout bar = hRow();
+            bar.setGravity(Gravity.CENTER);
+            bar.setPadding(dp(12), 0, dp(12), 0);
+            // Deeper ends of the accent pair so the white caption stays above 4.5:1.
+            GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, new int[]{0xFF3A63D8, 0xFF7A45D6});
+            g.setCornerRadius(dp(2));
+            bar.setBackground(pressable(g, 2));
+            announceText = bodyText("Minecraft news", T_CAPTION, WHITE, 600);
+            announceText.setSingleLine(true);
+            announceText.setEllipsize(TextUtils.TruncateAt.END);
+            bar.addView(announceText, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 0f));
+            onTap(bar, v -> {
+                NovaFeeds.Item h = NovaFeeds.headline();
+                openUrl(h != null && h.url != null ? h.url : NovaFeeds.NEWS_PAGE);
+            });
+            return bar;
+        }
+
+        // ---------------- Top bar: wordmark, text nav, account button ----------------
         private View buildTopBar(boolean isCompact) {
             LinearLayout bar = hRow();
             bar.setGravity(Gravity.CENTER_VERTICAL);
 
-            LinearLayout brand = hRow();
-            brand.setGravity(Gravity.CENTER_VERTICAL);
-            brand.addView(new DotMark(activity, WHITE, ORANGE), new LinearLayout.LayoutParams(dp(14), dp(14)));
-            brand.addView(space(8, 0));
-            TextView word = displayText("NOVA", 24f, WHITE);
-            brand.addView(word);
-            onTap(brand, v -> showPage(PAGE_HOME));
-            bar.addView(brand);
-            bar.addView(space(isCompact ? 10 : 24, 0));
+            Wordmark mark = new Wordmark(activity);
+            onTap(mark, v -> showPage(PAGE_HOME));
+            bar.addView(mark, new LinearLayout.LayoutParams(dp(isCompact ? 78 : 96), dp(28)));
+            bar.addView(space(isCompact ? 10 : 22, 0));
 
-            View filler = new View(activity);
-            bar.addView(filler, new LinearLayout.LayoutParams(0, 1, 1f));
-
-            // White pill navigation (reference b). Scrolls if the screen is very narrow.
+            // Text navigation (scrolls if the screen is very narrow).
             HorizontalScrollView hs = new HorizontalScrollView(activity);
             hs.setHorizontalScrollBarEnabled(false);
             hs.setOverScrollMode(View.OVER_SCROLL_NEVER);
-            LinearLayout pill = hRow();
-            pill.setGravity(Gravity.CENTER_VERTICAL);
-            pill.setPadding(dp(4), dp(4), dp(4), dp(4));
-            pill.setBackground(rounded(WHITE, 0, 999));
+            LinearLayout nav = hRow();
+            nav.setGravity(Gravity.CENTER_VERTICAL);
             for (int i = 0; i < PAGE_NAMES.length; i++) {
                 final int page = i;
-                TextView tab = bodyText(PAGE_NAMES[i], isCompact ? 12f : 13f, INK, 600);
+                TextView tab = bodyText(PAGE_NAMES[i], isCompact ? 12.5f : 13.5f, TEXT_2, 500);
                 tab.setGravity(Gravity.CENTER);
-                tab.setPadding(dp(isCompact ? 10 : 14), 0, dp(isCompact ? 10 : 14), 0);
+                tab.setPadding(dp(isCompact ? 8 : 11), 0, dp(isCompact ? 8 : 11), 0);
                 tab.setTag(page);
                 onTap(tab, v -> showPage(page));
                 tabs.add(tab);
-                pill.addView(tab, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)));
+                nav.addView(tab, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)));
             }
-            hs.addView(pill);
-            bar.addView(hs, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)));
-            bar.addView(space(10, 0));
+            hs.addView(nav);
+            bar.addView(hs, new LinearLayout.LayoutParams(0, dp(40), 1f));
+            bar.addView(space(8, 0));
 
-            // Round account button (initial), opens Accounts.
-            FrameLayout acct = new FrameLayout(activity);
-            acct.setBackground(pressable(rounded(WHITE, 0, 999), 999));
-            chipInitial = bodyText("+", 15f, INK, 600);
-            chipInitial.setGravity(Gravity.CENTER);
-            acct.addView(chipInitial, new FrameLayout.LayoutParams(dp(40), dp(40), Gravity.CENTER));
+            // Outlined rectangle account button, opens Accounts.
+            LinearLayout acct = hRow();
+            acct.setGravity(Gravity.CENTER);
+            acct.setPadding(dp(12), 0, dp(12), 0);
+            acct.setBackground(pressable(rounded(0x14FFFFFF, 0x80FFFFFF, 3), 3));
+            accountButtonText = bodyText("Sign in", T_LABEL, WHITE, 600);
+            accountButtonText.setSingleLine(true);
+            accountButtonText.setMaxWidth(dp(isCompact ? 90 : 140));
+            accountButtonText.setEllipsize(TextUtils.TruncateAt.END);
+            acct.addView(accountButtonText);
             onTap(acct, v -> showPage(PAGE_ACCOUNTS));
-            bar.addView(acct, new LinearLayout.LayoutParams(dp(40), dp(40)));
+            bar.addView(acct, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)));
             return bar;
         }
 
@@ -649,241 +672,265 @@ public final class NovaModMenu {
             }
             for (TextView tab : tabs) {
                 boolean active = ((Integer) tab.getTag()) == page;
-                tab.setTextColor(active ? WHITE : INK);
-                tab.setBackground(active ? rounded(INK, 0, 999) : pressable(rounded(Color.TRANSPARENT, 0, 999), 999));
+                tab.setTextColor(active ? WHITE : TEXT_3);
+                tab.setTypeface(body(activity, active ? 600 : 500));
+                tab.setBackground(active ? new UnderlineDrawable(dp(2), dp(10)) : pressable(new ColorDrawable(Color.TRANSPARENT), 3));
             }
             switch (page) {
                 case PAGE_VERSIONS: versionSig = ""; refreshVersionList(); break;
                 case PAGE_ACCOUNTS: accountSig = ""; refreshAccountList(); break;
                 case PAGE_MODS: refreshKit(); break;
-                case PAGE_MUSIC: ensureRadioLoaded(); rebuildMusicList(); break;
+                case PAGE_MUSIC: onMusicOpened(); break;
                 case PAGE_SETTINGS: rebuildSettings(); break;
                 default: break;
             }
         }
 
-        // ---------------- Home: split headline over the photo ----------------
+        // ---------------- Home: two-tone headline, CTAs, news + servers cards ----------------
         private View buildHomePage(boolean isCompact) {
             ScrollView scroll = scroller();
-            LinearLayout col = vCol();
-            scroll.addView(col);
+            LinearLayout outer = isCompact ? vCol() : hRow();
+            scroll.addView(outer);
 
-            // Hero band: "READY" top-left, "TO PLAY." lower-right, performance tile top-right.
-            FrameLayout hero = new FrameLayout(activity);
-            float big = heroSp > 0 ? heroSp : (isCompact ? 56f : T_DISPLAY);
-            heroLine1 = displayText("READY", big, WHITE);
-            heroLine1.setShadowLayer(dp(18), 0, dp(2), 0x80000000);
-            FrameLayout.LayoutParams l1 = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START);
-            l1.topMargin = dp(isCompact ? 6 : 14);
-            hero.addView(heroLine1, l1);
-            heroLine2 = displayText("TO PLAY.", big, WHITE);
-            heroLine2.setShadowLayer(dp(18), 0, dp(2), 0x80000000);
-            FrameLayout.LayoutParams l2 = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.END);
-            l2.rightMargin = dp(isCompact ? 0 : 24);
-            hero.addView(heroLine2, l2);
-
-            // Performance tile (reference a's "SUPPORT / Parts & repair" corner block).
-            LinearLayout perf = vCol();
-            perf.setPadding(dp(4), dp(2), dp(4), dp(2));
-            TextView perfTitle = displayText("PERFORMANCE", 18f, WHITE);
-            perfTitle.setShadowLayer(dp(8), 0, dp(1), 0x80000000);
-            perf.addView(perfTitle);
-            perfValue = bodyText("", T_CAPTION, TEXT, 500);
-            perfValue.setShadowLayer(dp(6), 0, 0, 0x80000000);
-            perf.addView(perfValue);
-            View line = new View(activity);
-            line.setBackgroundColor(0xB3FFFFFF);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(120), dp(2));
-            lp.topMargin = dp(8);
-            perf.addView(line, lp);
-            onTap(perf, v -> showPresetPicker());
-            FrameLayout.LayoutParams pl = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END);
-            pl.topMargin = dp(isCompact ? 8 : 14);   // level with "READY"
-            hero.addView(perf, pl);
-            float fs = Math.max(1f, activity.getResources().getConfiguration().fontScale);
-            int heroH = Math.round(big * fs * 2.1f) + (isCompact ? 10 : 22);
-            perfValue.setText("Balanced  \u00b7  100% res");   // widest value, for measuring; refreshState sets the real one
-            int heroPx = fitHeroAroundPerf(perf, pl, heroLine1, heroLine2, l2, dp(heroH));
-            col.addView(hero, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, heroPx));
-
-            // Action row: copy + status on the left, version block + black PLAY pill + round arrow.
-            LinearLayout action = hRow();
-            action.setGravity(Gravity.BOTTOM);
-            LinearLayout left = vCol();
-            heroBody = bodyText("", T_LABEL, TEXT, 400);
-            heroBody.setMaxLines(2);
+            // Left: the pitch and the buttons.
+            LinearLayout hero = vCol();
+            hero.setGravity(Gravity.CENTER_VERTICAL);
+            hero.setPadding(0, dp(isCompact ? 6 : 14), 0, dp(8));
+            hero.addView(overline("Minecraft: Java Edition launcher"));
+            hero.addView(space(0, 10));
+            float big = heroSp > 0 ? heroSp : (isCompact ? 30f : 44f);
+            heroLine1 = displayText("Ready when you are.", big, WHITE);
+            hero.addView(heroLine1);
+            heroLine2 = new GradientText(activity);
+            styleDisplay(heroLine2, "Java, in your pocket.", big);
+            hero.addView(heroLine2);
+            hero.addView(space(0, 12));
+            heroBody = bodyText("", T_BODY, TEXT_2, 400);
+            heroBody.setMaxLines(3);
             heroBody.setEllipsize(TextUtils.TruncateAt.END);
-            heroBody.setShadowLayer(dp(8), 0, 0, 0x99000000);
-            left.addView(heroBody);
-            left.addView(space(0, 8));
-            LinearLayout status = hRow();
-            status.setGravity(Gravity.CENTER_VERTICAL);
-            status.addView(new DotMark(activity, ORANGE, ORANGE), new LinearLayout.LayoutParams(dp(8), dp(8)));
-            status.addView(space(8, 0));
-            statusText = bodyText("", T_CAPTION, TEXT, 500);
+            hero.addView(heroBody, new LinearLayout.LayoutParams(dp(isCompact ? 520 : 440), ViewGroup.LayoutParams.WRAP_CONTENT));
+            hero.addView(space(0, 16));
+
+            LinearLayout ctas = hRow();
+            ctas.setGravity(Gravity.CENTER_VERTICAL);
+            View play = rectButton("Play", NAVY, WHITE, this::play);
+            playLabel = (TextView) ((LinearLayout) play).getChildAt(0);
+            ctas.addView(play, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)));
+            ctas.addView(space(10, 0));
+            View ver = rectButton("Version", WHITE, NAVY, this::showVersionPicker);
+            versionButtonText = (TextView) ((LinearLayout) ver).getChildAt(0);
+            versionButtonText.setMaxWidth(dp(isCompact ? 130 : 170));
+            versionButtonText.setSingleLine(true);
+            versionButtonText.setEllipsize(TextUtils.TruncateAt.END);
+            ctas.addView(ver, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)));
+            hero.addView(ctas);
+
+            signInButton = rectButton("Sign in with Microsoft", WHITE, NAVY, this::openMicrosoftLogin);
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38));
+            slp.topMargin = dp(10);
+            hero.addView(signInButton, slp);
+
+            hero.addView(space(0, 14));
+            statusText = bodyText("", T_CAPTION, TEXT_3, 500);
             statusText.setSingleLine(true);
             statusText.setEllipsize(TextUtils.TruncateAt.END);
-            statusText.setShadowLayer(dp(6), 0, 0, 0x99000000);
-            status.addView(statusText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            left.addView(status);
-            signInButton = whitePill("Sign in with Microsoft", this::openMicrosoftLogin);
-            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
-            slp.topMargin = dp(8);
-            left.addView(signInButton, slp);
-            action.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            action.addView(space(12, 0));
+            hero.addView(statusText);
+            hero.addView(space(0, 4));
+            engineLine = bodyText("", T_CAPTION, ACCENT, 600);
+            engineLine.setSingleLine(true);
+            engineLine.setEllipsize(TextUtils.TruncateAt.END);
+            onTap(engineLine, v -> showPage(PAGE_SETTINGS));
+            hero.addView(engineLine);
 
-            // White square block with orange dots (reference a's "See inventory" block): the version.
-            LinearLayout vb = hRow();
-            vb.setGravity(Gravity.CENTER_VERTICAL);
-            vb.setPadding(dp(14), 0, dp(12), 0);
-            vb.setBackground(pressable(rounded(WHITE, 0, 3), 3));
-            LinearLayout vbText = vCol();
-            vbText.addView(bodyText("VERSION", 9.5f, INK_2, 600));
-            versionBlockText = bodyText("", T_LABEL, INK, 600);
-            versionBlockText.setSingleLine(true);
-            versionBlockText.setMaxWidth(dp(isCompact ? 110 : 170));
-            versionBlockText.setEllipsize(TextUtils.TruncateAt.END);
-            vbText.addView(versionBlockText);
-            vb.addView(vbText);
-            vb.addView(space(10, 0));
-            vb.addView(new DotCluster(activity, ORANGE), new LinearLayout.LayoutParams(dp(9), dp(9)));
-            onTap(vb, v -> showVersionPicker());
-            action.addView(vb, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(52)));
-            action.addView(space(10, 0));
+            // Right: saved servers first (one tap to join), then news + mod updates.
+            LinearLayout cards = vCol();
+            cards.addView(buildServersCard());
+            cards.addView(space(0, 10));
+            cards.addView(buildNewsCard());
 
-            // Black pill PLAY + round white arrow (reference b's CTA pair).
-            LinearLayout play = hRow();
-            play.setGravity(Gravity.CENTER_VERTICAL);
-            play.setPadding(dp(22), 0, dp(22), 0);
-            play.setBackground(pressable(rounded(INK, 0, 999), 999));
-            LinearLayout pt = vCol();
-            TextView playLabel = displayText("PLAY", 22f, WHITE);
-            pt.addView(playLabel);
-            playSub = bodyText("", 9.5f, TEXT_3, 500);
-            playSub.setSingleLine(true);
-            pt.addView(playSub);
-            play.addView(pt);
-            onTap(play, v -> play());
-            action.addView(play, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(52)));
-            action.addView(space(6, 0));
-            FrameLayout arrow = roundButton(NovaIcon.ARROW, WHITE, INK, 52, this::play);
-            action.addView(arrow);
-            col.addView(action);
-            col.addView(space(0, 12));
-
-            // Bottom: dark frosted cards (reference a) - radio and engine.
-            LinearLayout cards = hRow();
-            cards.addView(buildRadioCard(isCompact), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.25f));
-            cards.addView(space(10, 0));
-            cards.addView(buildEngineCard(), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-            col.addView(cards);
-            col.addView(space(0, 6));
+            if (isCompact) {
+                outer.addView(hero);
+                outer.addView(space(0, 12));
+                outer.addView(cards);
+                outer.addView(space(0, 8));
+            } else {
+                outer.addView(hero, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f));
+                outer.addView(space(20, 0));
+                LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                cl.topMargin = dp(10);
+                outer.addView(cards, cl);
+            }
             return scroll;
         }
 
-        /**
-         * Keeps the second headline line clear of the performance tile (both sit on the right).
-         * With small headlines the line's capitals reach up beside the tile. Then the line moves
-         * left of the tile when it still clears the first line ("READY") with room to spare;
-         * otherwise the band grows until the tile ends 10 dp above the capitals.
-         * Returns the band height in px.
-         */
-        private int fitHeroAroundPerf(View perf, FrameLayout.LayoutParams perfLp, TextView line1,
-                                      TextView line2, FrameLayout.LayoutParams line2Lp, int heroPx) {
-            int unspec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
-            perf.measure(unspec, unspec);
-            int perfBottom = perfLp.topMargin + perf.getMeasuredHeight();
-            Rect ink = new Rect();
-            int inkTop = Integer.MAX_VALUE, line2W = 0;
-            for (String s : new String[]{"TO PLAY.", "VERSION."}) {   // every text the line can show
-                line2.setText(s);
-                line2.measure(unspec, unspec);
-                line2W = Math.max(line2W, line2.getMeasuredWidth());
-                line2.getPaint().getTextBounds(s, 0, s.length(), ink);
-                inkTop = Math.min(inkTop, line2.getBaseline() + ink.top);
-            }
-            int gap = dp(10);
-            if (heroPx - line2.getMeasuredHeight() + inkTop >= perfBottom + gap) return heroPx;   // already clear
-            int line1W = 0;
-            for (String s : new String[]{"READY", "SIGN IN", "PICK A"}) {
-                line1.setText(s);
-                line1.measure(unspec, unspec);
-                line1W = Math.max(line1W, line1.getMeasuredWidth());
-            }
-            int contentW = sizedW - (root != null ? root.getPaddingLeft() + root.getPaddingRight() : 0);
-            int shifted = perf.getMeasuredWidth() + dp(16);
-            if (sizedW > 0 && contentW - shifted - line2W >= line1W + dp(32)) {
-                line2Lp.rightMargin = shifted;
-                return heroPx;
-            }
-            return perfBottom + gap + line2.getMeasuredHeight() - Math.max(0, inkTop);
-        }
-
-        /** Dark frosted card: Nova radio (the music player). */
-        private View buildRadioCard(boolean isCompact) {
-            LinearLayout card = hRow();
-            card.setGravity(Gravity.CENTER_VERTICAL);
-            card.setPadding(dp(16), dp(12), dp(12), dp(12));
+        /** Minecraft news + Sodium / Iris updates (NovaFeeds). */
+        private View buildNewsCard() {
+            LinearLayout card = vCol();
+            card.setPadding(dp(16), dp(12), dp(16), dp(10));
             card.setBackground(frosted());
-            LinearLayout words = vCol();
-            words.addView(displayText("NOVA RADIO", T_CARD, WHITE));
-            words.addView(space(0, 4));
-            npTitle = bodyText("", T_LABEL, TEXT, 600);
-            npTitle.setSingleLine(true);
-            npTitle.setEllipsize(TextUtils.TruncateAt.END);
-            words.addView(npTitle);
-            npSub = bodyText("", T_CAPTION, TEXT_3, 400);
-            npSub.setSingleLine(true);
-            npSub.setEllipsize(TextUtils.TruncateAt.END);
-            words.addView(npSub);
-            card.addView(words, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            npViz = new Visualizer(activity);
-            if (!isCompact) {
-                card.addView(npViz, new LinearLayout.LayoutParams(dp(72), dp(30)));
-                card.addView(space(10, 0));
-            }
-            card.addView(roundButton(NovaIcon.PREV, GLASS, WHITE, 34, Music::prev));
-            card.addView(space(6, 0));
-            FrameLayout playBtn = roundButton(NovaIcon.PLAY, WHITE, INK, 40, Music::toggle);
-            npPlayIcon = (NovaIcon) playBtn.getChildAt(0);
-            card.addView(playBtn);
-            card.addView(space(6, 0));
-            card.addView(roundButton(NovaIcon.NEXT, GLASS, WHITE, 34, Music::next));
+            LinearLayout head = hRow();
+            head.setGravity(Gravity.CENTER_VERTICAL);
+            head.addView(displayText("What's new", T_CARD, WHITE), new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            TextView src = bodyText("minecraft.net  \u2197", T_CAPTION, TEXT_3, 500);
+            onTap(src, v -> openUrl(NovaFeeds.NEWS_PAGE));
+            head.addView(src);
+            card.addView(head);
+            card.addView(space(0, 6));
+            newsList = vCol();
+            card.addView(newsList);
+            card.addView(space(0, 6));
+            card.addView(divider());
+            card.addView(space(0, 6));
+            card.addView(bodyText("MOD UPDATES", T_OVERLINE, TEXT_3, 600));
+            card.addView(space(0, 4));
+            modsList = vCol();
+            card.addView(modsList);
             return card;
         }
 
-        /** Dark frosted card: renderer / driver / memory, square arrow to settings. */
-        private View buildEngineCard() {
-            LinearLayout card = hRow();
-            card.setGravity(Gravity.CENTER_VERTICAL);
-            card.setPadding(dp(16), dp(12), dp(12), dp(12));
+        /** Saved servers of the selected version, one tap to join (upstream's quick play). */
+        private View buildServersCard() {
+            LinearLayout card = vCol();
+            card.setPadding(dp(16), dp(12), dp(16), dp(10));
             card.setBackground(frosted());
-            LinearLayout words = vCol();
-            words.addView(displayText("ENGINE", T_CARD, WHITE));
-            words.addView(space(0, 4));
-            engineRenderer = bodyText("", T_LABEL, TEXT, 600);
-            engineRenderer.setSingleLine(true);
-            engineRenderer.setEllipsize(TextUtils.TruncateAt.END);
-            words.addView(engineRenderer);
-            engineDriver = bodyText("", T_CAPTION, TEXT_3, 400);
-            engineDriver.setSingleLine(true);
-            engineDriver.setEllipsize(TextUtils.TruncateAt.END);
-            words.addView(engineDriver);
-            engineMemory = bodyText("", T_CAPTION, TEXT_3, 400);
-            engineMemory.setSingleLine(true);
-            words.addView(engineMemory);
-            card.addView(words, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            FrameLayout go = new FrameLayout(activity);
-            go.setBackground(pressable(rounded(Color.TRANSPARENT, 0xB3FFFFFF, 4), 4));
-            go.addView(new NovaIcon(activity, NovaIcon.ARROW, WHITE), new FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER));
-            onTap(go, v -> showPage(PAGE_SETTINGS));
-            card.addView(go, new LinearLayout.LayoutParams(dp(36), dp(36)));
-            onTap(card, v -> showPage(PAGE_SETTINGS));
+            LinearLayout head = hRow();
+            head.setGravity(Gravity.CENTER_VERTICAL);
+            head.addView(displayText("Servers", T_CARD, WHITE), new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            serversHeader = bodyText("", T_CAPTION, TEXT_3, 500);
+            head.addView(serversHeader);
+            card.addView(head);
+            card.addView(space(0, 6));
+            serverList = vCol();
+            card.addView(serverList);
             return card;
+        }
+
+        /** Asks the feeds for fresh data (cheap when nothing is due). Only while Nova is on screen. */
+        private void refreshFeedSources(boolean force) {
+            if (!visible || paused || disposed) return;
+            NovaFeeds.refreshNews(force);
+            Version v = currentVersion();
+            if (v != null) {
+                try {
+                    File gameDir = NovaTuning.gameDir(v);
+                    NovaFeeds.loadServers(gameDir);
+                    Map<String, String[]> pre = new HashMap<>();
+                    pre.put("sodium", new String[]{"sodium-fabric", "sodium-neoforge", "sodium-quilt", "sodium-mc", "sodium-"});
+                    pre.put("iris", new String[]{"iris-fabric", "iris-neoforge", "iris-mc", "iris-"});
+                    NovaFeeds.checkMods(v.getVersionName(), new File(gameDir, "mods"), Kit.mcVersion(v), Kit.loader(v), pre, force);
+                } catch (Throwable t) {
+                    Log.w(TAG, "feeds", t);
+                }
+            }
+        }
+
+        private void refreshFeeds() {
+            if (newsList == null || disposed) return;
+            NovaFeeds.Item h = NovaFeeds.headline();
+            announceText.setText(h != null ? "Latest  \u00b7  " + h.title + "   \u2197" : "Minecraft news   \u2197");
+
+            newsList.removeAllViews();
+            List<NovaFeeds.Item> items = NovaFeeds.news();
+            if (items.isEmpty()) {
+                String msg = NovaFeeds.newsLoading() ? "Loading the latest news\u2026"
+                        : NovaFeeds.newsError() != null ? NovaFeeds.newsError() : "No news yet.";
+                newsList.addView(bodyText(msg, T_LABEL, TEXT_2, 400));
+            }
+            int maxNews = homeTight ? 2 : 3;
+            for (int i = 0; i < items.size() && i < maxNews; i++) {
+                NovaFeeds.Item it = items.get(i);
+                LinearLayout r = hRow();
+                r.setGravity(Gravity.CENTER_VERTICAL);
+                r.setPadding(0, dp(5), 0, dp(5));
+                TextView kind = bodyText(it.kind.toUpperCase(Locale.ROOT), 9.5f, it.kind.equals("news") ? ACCENT : TEXT_3, 600);
+                kind.setLetterSpacing(0.08f);
+                r.addView(kind, new LinearLayout.LayoutParams(dp(64), ViewGroup.LayoutParams.WRAP_CONTENT));
+                TextView t = bodyText(it.title, T_LABEL, TEXT, 500);
+                t.setSingleLine(true);
+                t.setEllipsize(TextUtils.TruncateAt.END);
+                r.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                r.addView(space(8, 0));
+                r.addView(bodyText(it.date.length() >= 10 ? it.date.substring(5) : it.date, T_CAPTION, TEXT_3, 400));
+                if (it.url != null) onTap(r, v -> openUrl(it.url));
+                newsList.addView(r);
+            }
+
+            modsList.removeAllViews();
+            List<NovaFeeds.ModUpdate> mods = NovaFeeds.mods();
+            if (mods.isEmpty()) {
+                String note = NovaFeeds.modsLoading() ? "Checking Modrinth\u2026"
+                        : NovaFeeds.modsNote() != null ? NovaFeeds.modsNote()
+                        : currentVersion() == null ? "Pick a version to check Sodium and Iris." : "\u2014";
+                modsList.addView(bodyText(note, T_CAPTION, TEXT_2, 400));
+            }
+            boolean irisThere = false;
+            for (NovaFeeds.ModUpdate m : mods) if ("Iris".equals(m.name)) irisThere = true;
+            for (NovaFeeds.ModUpdate m : mods) {
+                // With Iris installed, Sodium stays at the exact version Iris requires.
+                boolean pinnedByIris = irisThere && "Sodium".equals(m.name) && !m.upToDate;
+                LinearLayout r = hRow();
+                r.setGravity(Gravity.CENTER_VERTICAL);
+                r.setPadding(0, dp(3), 0, dp(3));
+                r.addView(bodyText(m.name, T_LABEL, TEXT, 600), new LinearLayout.LayoutParams(dp(64), ViewGroup.LayoutParams.WRAP_CONTENT));
+                boolean quiet = m.upToDate || pinnedByIris;
+                TextView s = bodyText(m.upToDate ? "Up to date" : pinnedByIris ? "Kept at the version Iris needs"
+                        : "Update: " + m.latest, T_CAPTION, quiet ? TEXT_2 : ACCENT, quiet ? 400 : 600);
+                s.setSingleLine(true);
+                s.setEllipsize(TextUtils.TruncateAt.END);
+                r.addView(s, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                if (!quiet) {
+                    r.addView(smallButton("Modrinth  \u2197", () -> openUrl(m.url)));
+                }
+                modsList.addView(r);
+            }
+            refreshServers();
+        }
+
+        private void refreshServers() {
+            if (serverList == null) return;
+            List<NovaFeeds.Server> servers = NovaFeeds.servers();
+            Version v = currentVersion();
+            StringBuilder sig = new StringBuilder(v != null ? v.getVersionName() : "-");
+            for (NovaFeeds.Server s : servers) sig.append('|').append(s.name).append('@').append(s.address);
+            if (sig.toString().equals(serversSig)) return;
+            serversSig = sig.toString();
+            serverList.removeAllViews();
+            serversHeader.setText(v != null ? v.getVersionName() : "");
+            if (v == null) {
+                serverList.addView(bodyText("Pick a version to see its saved servers.", T_LABEL, TEXT_2, 400));
+                return;
+            }
+            if (servers.isEmpty()) {
+                serverList.addView(bodyText("No saved servers yet. Add one under Multiplayer in game and it shows up here.",
+                        T_LABEL, TEXT_2, 400));
+                return;
+            }
+            int maxServers = homeTight ? 2 : 4;
+            for (int i = 0; i < servers.size() && i < maxServers; i++) {
+                NovaFeeds.Server s = servers.get(i);
+                LinearLayout r = hRow();
+                r.setGravity(Gravity.CENTER_VERTICAL);
+                r.setPadding(0, dp(5), 0, dp(5));
+                LinearLayout w = vCol();
+                TextView name = bodyText(s.name, T_LABEL, TEXT, 600);
+                name.setSingleLine(true);
+                name.setEllipsize(TextUtils.TruncateAt.END);
+                w.addView(name);
+                TextView addr = bodyText(s.address, T_CAPTION, TEXT_3, 400);
+                addr.setSingleLine(true);
+                addr.setEllipsize(TextUtils.TruncateAt.END);
+                w.addView(addr);
+                r.addView(w, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                r.addView(space(8, 0));
+                r.addView(smallButton("Join  \u2197", () -> joinServer(s)));
+                serverList.addView(r);
+            }
+            if (servers.size() > maxServers) {
+                serverList.addView(bodyText("+" + (servers.size() - maxServers) + " more in the game's server list",
+                        T_CAPTION, TEXT_3, 400));
+            }
         }
 
         // ---------------- Versions ----------------
@@ -891,11 +938,11 @@ public final class NovaModMenu {
             ScrollView scroll = scroller();
             LinearLayout col = vCol();
             scroll.addView(col);
-            col.addView(pageHeader("Installed", "VERSIONS",
+            col.addView(pageHeader("Installed", "Versions",
                     "Pick the version Play starts. Installing uses the launcher's own installer "
                             + "(vanilla, Fabric, Forge, NeoForge, Quilt, OptiFine).",
-                    whitePill("Install new", this::openInstaller),
-                    outlinePill("Manage", this::openVersions)));
+                    rectButton("Install new", WHITE, NAVY, this::openInstaller),
+                    outlineButton("Manage", this::openVersions)));
             versionList = vCol();
             col.addView(versionList);
             return scroll;
@@ -930,9 +977,9 @@ public final class NovaModMenu {
                         : sel ? "Selected - Play starts this version" : "Tap to select", T_CAPTION,
                         !v.isValid() ? DANGER : TEXT_3, 400));
                 r.addView(w, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                if (sel) r.addView(tag("Selected", GLOW));
+                if (sel) r.addView(tag("Selected", ACCENT));
                 r.addView(space(10, 0));
-                r.addView(smallPill("Settings", () -> openVersionSettings(v)));
+                r.addView(smallButton("Settings", () -> openVersionSettings(v)));
                 onTap(r, x -> {
                     if (!v.isValid()) { openVersionSettings(v); return; }
                     selectVersion(name);
@@ -947,12 +994,12 @@ public final class NovaModMenu {
             ScrollView scroll = scroller();
             LinearLayout col = vCol();
             scroll.addView(col);
-            col.addView(pageHeader("Profile", "ACCOUNTS",
+            col.addView(pageHeader("Profile", "Accounts",
                     "Playing needs a Microsoft account that owns Minecraft: Java Edition "
                             + "(included with Java & Bedrock Edition for PC). Sign-in uses the "
                             + "official Microsoft login.",
-                    whitePill("Add Microsoft account", this::openMicrosoftLogin),
-                    outlinePill("Skins & more", this::openAccounts)));
+                    rectButton("Add Microsoft account", WHITE, NAVY, this::openMicrosoftLogin),
+                    outlineButton("Skins & more", this::openAccounts)));
             accountList = vCol();
             col.addView(accountList);
             return scroll;
@@ -977,9 +1024,9 @@ public final class NovaModMenu {
                 LinearLayout r = listRow(sel);
                 String name = a.getUsername();
                 TextView av = displayText(name.isEmpty() ? "?" : name.substring(0, 1).toUpperCase(Locale.ROOT), 18f,
-                        sel ? INK : WHITE);
+                        sel ? NAVY : WHITE);
                 av.setGravity(Gravity.CENTER);
-                av.setBackground(rounded(sel ? GLOW : GLASS, 0, 999));
+                av.setBackground(rounded(sel ? WHITE : GLASS, 0, 4));
                 r.addView(av, new LinearLayout.LayoutParams(dp(38), dp(38)));
                 r.addView(space(14, 0));
                 LinearLayout w = vCol();
@@ -989,9 +1036,9 @@ public final class NovaModMenu {
                 w.addView(title);
                 w.addView(bodyText(accountKind(a) + (sel ? " - in use" : " - tap to use"), T_CAPTION, TEXT_3, 400));
                 r.addView(w, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                if (sel) r.addView(tag("In use", GLOW));
+                if (sel) r.addView(tag("In use", ACCENT));
                 r.addView(space(10, 0));
-                r.addView(smallPill("Sign out", () -> confirmSignOut(a)));
+                r.addView(smallButton("Sign out", () -> confirmSignOut(a)));
                 onTap(r, x -> {
                     try {
                         AccountsManager.INSTANCE.setCurrentAccount(a);
@@ -1006,7 +1053,7 @@ public final class NovaModMenu {
         }
 
         private void confirmSignOut(Account a) {
-            showConfirm("SIGN OUT?",
+            showConfirm("Sign out?",
                     "Remove " + a.getUsername() + " from this launcher? You can sign in again any time.",
                     "Sign out", () -> {
                         try {
@@ -1024,7 +1071,7 @@ public final class NovaModMenu {
             ScrollView scroll = scroller();
             LinearLayout col = vCol();
             scroll.addView(col);
-            col.addView(pageHeader("Modrinth & CurseForge", "MODS",
+            col.addView(pageHeader("Modrinth & CurseForge", "Mods",
                     "One-tap performance and shader kit from Modrinth, or browse everything with the "
                             + "launcher's built-in Modrinth and CurseForge browser.", null, null));
 
@@ -1046,13 +1093,13 @@ public final class NovaModMenu {
 
             col.addView(sectionLabel("Browse"));
             View[] cards = {
-                    modCard(NovaIcon.PUZZLE, "MODS", "Fabric, Forge, Quilt & NeoForge",
+                    modCard(NovaIcon.PUZZLE, "Mods", "Fabric, Forge, Quilt & NeoForge",
                             () -> openDownload(nav().getDownloadModScreen())),
-                    modCard(NovaIcon.GRID, "MODPACKS", "Ready-made packs",
+                    modCard(NovaIcon.GRID, "Modpacks", "Ready-made packs",
                             () -> openDownload(nav().getDownloadModPackScreen())),
-                    modCard(NovaIcon.CUBE, "RESOURCE PACKS", "Textures, sounds & fonts",
+                    modCard(NovaIcon.CUBE, "Resource packs", "Textures, sounds & fonts",
                             () -> openDownload(nav().getDownloadResourcePackScreen())),
-                    modCard(NovaIcon.SPARK, "SHADERS", "Iris / OptiFine packs",
+                    modCard(NovaIcon.SPARK, "Shaders", "Iris / OptiFine packs",
                             () -> openDownload(nav().getDownloadShadersScreen())),
             };
             int perRow = isCompact ? 2 : 4;
@@ -1073,11 +1120,11 @@ public final class NovaModMenu {
         private View modCard(int icon, String title, String sub, Runnable onClick) {
             LinearLayout c = vCol();
             c.setPadding(dp(16), dp(14), dp(16), dp(14));
-            c.setBackground(pressable(frosted(), 22));
+            c.setBackground(pressable(frosted(), 6));
             c.addView(iconBadge(icon, false), new LinearLayout.LayoutParams(dp(36), dp(36)));
             View filler = new View(activity);
             c.addView(filler, new LinearLayout.LayoutParams(1, 0, 1f));
-            c.addView(displayText(title, 17f, WHITE));
+            c.addView(displayText(title + "  \u2197", 16f, WHITE));
             TextView s = bodyText(sub, T_CAPTION, TEXT_3, 400);
             s.setMaxLines(2);
             s.setEllipsize(TextUtils.TruncateAt.END);
@@ -1116,15 +1163,15 @@ public final class NovaModMenu {
                 r.addView(space(10, 0));
                 Kit.State st = Kit.state(v, item);
                 if (st.busy) {
-                    r.addView(tag(st.label, GLOW));
+                    r.addView(tag(st.label, ACCENT));
                 } else if (st.installed) {
-                    r.addView(tag("Installed", GLOW));
+                    r.addView(tag("Installed", ACCENT));
                     r.addView(space(6, 0));
-                    r.addView(smallPill("Page", () -> openUrl("https://modrinth.com/" + (item.shader ? "shader/" : "mod/") + item.slug)));
+                    r.addView(smallButton("Page  \u2197", () -> openUrl("https://modrinth.com/" + (item.shader ? "shader/" : "mod/") + item.slug)));
                 } else if (!item.shader && loader == null) {
-                    r.addView(smallPill("Install Fabric", this::openInstaller));
+                    r.addView(smallButton("Install Fabric", this::openInstaller));
                 } else {
-                    View btn = whitePillSmall(st.label != null ? st.label : "Install", () -> Kit.install(v, item));
+                    View btn = whiteSmallButton(st.label != null ? st.label : "Install", () -> Kit.install(v, item));
                     r.addView(btn);
                 }
                 kitList.addView(r);
@@ -1133,301 +1180,209 @@ public final class NovaModMenu {
             if (kitList.getChildCount() > 0) kitList.removeViewAt(kitList.getChildCount() - 1);
         }
 
-        // ---------------- Music ----------------
+        // ---------------- Music: the songs on this phone ----------------
         private View buildMusicPage() {
-            ScrollView scroll = scroller();
             LinearLayout col = vCol();
-            scroll.addView(col);
-            col.addView(pageHeader("Nova radio", "MUSIC",
-                    "Creative Commons radio from Jamendo, original Nova beats, or your own audio files. "
-                            + "Music pauses when the game starts.",
-                    whitePill("Add files", () -> {
-                        try {
-                            pickMusic.launch(new String[]{"audio/*"});
-                        } catch (Throwable t) {
-                            toast("No file picker available");
-                        }
-                    }), null));
-            col.addView(buildRadioSection());
-            col.addView(sectionLabel("Beats & your files"));
-            musicList = vCol();
-            col.addView(musicList);
-            return scroll;
-        }
-
-        // ---------------- Jamendo radio ----------------
-        private View buildRadioSection() {
-            LinearLayout sec = vCol();
-            sec.addView(sectionLabel("Jamendo radio"));
-            radioChips.clear();
-            radioList = null;
-            radioStatus = null;
-            radioSearch = null;
-            if (!Radio.available()) {
-                sec.addView(emptyCard("Radio needs a Jamendo client ID"));
-                return sec;
-            }
-
-            // Genre chips
-            LinearLayout chips = hRow();
-            chips.setGravity(Gravity.CENTER_VERTICAL);
-            for (String[] g : Radio.GENRES) {
-                final String label = g[0], tag = g[1];
-                TextView chip = bodyText(label, 12f, TEXT, 600);
-                chip.setGravity(Gravity.CENTER);
-                chip.setPadding(dp(14), 0, dp(14), 0);
-                chip.setTag(label);
-                onTap(chip, v -> {
-                    radioChip = label;
-                    loadRadio(tag, null);
-                });
-                radioChips.add(chip);
-                if (chips.getChildCount() > 0) chips.addView(space(8, 0));
-                chips.addView(chip, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)));
-            }
-            HorizontalScrollView hs = new HorizontalScrollView(activity);
-            hs.setHorizontalScrollBarEnabled(false);
-            hs.setOverScrollMode(View.OVER_SCROLL_NEVER);
-            hs.addView(chips);
-            sec.addView(hs);
-            sec.addView(space(0, 10));
-
-            // Search
-            LinearLayout search = hRow();
-            search.setGravity(Gravity.CENTER_VERTICAL);
-            radioSearch = new EditText(activity);
-            radioSearch.setSingleLine(true);
-            radioSearch.setInputType(InputType.TYPE_CLASS_TEXT);
-            radioSearch.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
-            radioSearch.setHint("Search artists, tracks, moods");
-            radioSearch.setHintTextColor(TEXT_3);
-            radioSearch.setTextColor(TEXT);
-            radioSearch.setTypeface(body(activity, 400));
-            radioSearch.setTextSize(TypedValue.COMPLEX_UNIT_SP, T_LABEL);
-            radioSearch.setPadding(dp(16), 0, dp(16), 0);
-            radioSearch.setBackground(rounded(CARD, STROKE, 999));
-            radioSearch.setOnEditorActionListener((v, actionId, e) -> {
-                if (actionId == EditorInfo.IME_ACTION_SEARCH) {
-                    Sfx.click();
-                    submitRadioSearch();
-                    return true;
-                }
-                return false;
-            });
-            search.addView(radioSearch, new LinearLayout.LayoutParams(0, dp(40), 1f));
-            search.addView(space(8, 0));
-            search.addView(whitePillSmall("Search", this::submitRadioSearch));
-            sec.addView(search);
-            sec.addView(space(0, 10));
-
-            radioStatus = bodyText("", T_CAPTION, TEXT_2, 400);
-            sec.addView(radioStatus);
-            radioList = vCol();
-            sec.addView(radioList);
-            TextView credit = bodyText("Music streamed from Jamendo under Creative Commons licences. "
-                    + "Each track shows its artist and licence; tap Licence to read it.", T_CAPTION, TEXT_3, 400);
-            credit.setPadding(0, dp(4), 0, 0);
-            sec.addView(credit);
-            rebuildRadioList();
-            return sec;
-        }
-
-        private void submitRadioSearch() {
-            if (radioSearch == null) return;
-            String q = radioSearch.getText().toString().trim();
-            if (q.isEmpty()) {
-                toast("Type something to search");
-                return;
-            }
-            InputMethodManager imm = (InputMethodManager) activity.getSystemService(Context.INPUT_METHOD_SERVICE);
-            if (imm != null) imm.hideSoftInputFromWindow(radioSearch.getWindowToken(), 0);
-            radioSearch.clearFocus();
-            radioChip = null;
-            loadRadio(null, q);
-        }
-
-        /** First visit to the Music page: start on the first genre. */
-        private void ensureRadioLoaded() {
-            if (!Radio.available() || radioLoading || !radioResults.isEmpty() || radioMessage != null) return;
-            radioChip = Radio.GENRES[0][0];
-            loadRadio(Radio.GENRES[0][1], null);
-        }
-
-        private void loadRadio(String tag, String query) {
-            if (!Radio.available()) return;
-            radioLoading = true;
-            radioMessage = null;
-            radioResults = new ArrayList<>();
-            rebuildRadioList();
-            Radio.fetch(tag, query, (tracks, error) -> {
-                if (disposed) return;
-                radioLoading = false;
-                radioResults = tracks;
-                radioMessage = error;
-                rebuildRadioList();
-            });
-        }
-
-        private void rebuildRadioList() {
-            for (TextView chip : radioChips) {
-                boolean on = chip.getTag() != null && chip.getTag().equals(radioChip);
-                chip.setTextColor(on ? INK : TEXT);
-                chip.setBackground(pressable(rounded(on ? WHITE : CARD, on ? 0 : STROKE, 999), 999));
-            }
-            if (radioList == null || radioStatus == null) return;
-            radioList.removeAllViews();
-            if (radioLoading) {
-                radioStatus.setText("Tuning in\u2026");
-                radioStatus.setVisibility(View.VISIBLE);
-                return;
-            }
-            if (radioMessage != null) {
-                radioStatus.setText(radioMessage);
-                radioStatus.setVisibility(View.VISIBLE);
+            col.setPadding(0, dp(10), 0, 0);
+            if (homeTight) {
+                // Landscape phone: one-line header so the song list keeps most of the height.
+                LinearLayout h = hRow();
+                h.setGravity(Gravity.BOTTOM);
+                h.setPadding(0, dp(2), 0, dp(10));
+                h.addView(displayText("Music", 22f, WHITE));
+                h.addView(space(14, 0));
+                TextView sub = bodyText("Songs on this phone. They keep playing in game; pause or skip from the notification.",
+                        T_CAPTION, TEXT_2, 400);
+                sub.setSingleLine(true);
+                sub.setEllipsize(TextUtils.TruncateAt.END);
+                sub.setPadding(0, 0, 0, dp(3));
+                h.addView(sub, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                col.addView(h);
             } else {
-                radioStatus.setVisibility(View.GONE);
+                col.addView(pageHeader("On this phone", "Music",
+                        "Songs saved on your phone. They keep playing while you play; pause or skip from the notification.",
+                        null, null));
             }
-            Music.Track now = Music.isRadio() ? Music.current(activity, prefs) : null;
-            for (int i = 0; i < radioResults.size(); i++) {
-                final int idx = i;
-                final Music.Track t = radioResults.get(i);
-                boolean current = now == t;
-                boolean playing = current && Music.isPlaying();
 
-                LinearLayout r = listRow(current);
-                r.addView(playBadge(current, playing), new LinearLayout.LayoutParams(dp(38), dp(38)));
-                r.addView(space(14, 0));
-                LinearLayout w = vCol();
-                TextView title = bodyText(t.title, T_BODY, current ? GLOW : TEXT, 600);
-                title.setSingleLine(true);
-                title.setEllipsize(TextUtils.TruncateAt.END);
-                w.addView(title);
-                TextView by = bodyText(t.artist, T_CAPTION, TEXT_2, 400);
-                by.setSingleLine(true);
-                by.setEllipsize(TextUtils.TruncateAt.END);
-                w.addView(by);
-                w.addView(bodyText(t.license, T_CAPTION, TEXT_3, 500));
-                r.addView(w, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                String licenceLink = t.licenseUrl != null && !t.licenseUrl.isEmpty() ? t.licenseUrl : t.shareUrl;
-                if (licenceLink != null && !licenceLink.isEmpty()) {
-                    r.addView(space(8, 0));
-                    r.addView(smallPill("Licence", () -> openUrl(licenceLink)));
+            // Now playing + controls.
+            LinearLayout np = hRow();
+            np.setGravity(Gravity.CENTER_VERTICAL);
+            np.setPadding(dp(16), dp(10), dp(12), dp(10));
+            np.setBackground(frosted());
+            LinearLayout words = vCol();
+            npTitle = bodyText("Nothing playing", T_TITLE, TEXT, 600);
+            npTitle.setSingleLine(true);
+            npTitle.setEllipsize(TextUtils.TruncateAt.END);
+            words.addView(npTitle);
+            npSub = bodyText("", T_CAPTION, TEXT_3, 400);
+            npSub.setSingleLine(true);
+            npSub.setEllipsize(TextUtils.TruncateAt.END);
+            words.addView(npSub);
+            np.addView(words, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            np.addView(space(10, 0));
+            View shuffle = smallButton("Shuffle", () -> NovaMusicService.Player.setShuffle(!NovaMusicService.Player.isShuffle()));
+            shuffleLabel = (TextView) shuffle;
+            np.addView(shuffle);
+            np.addView(space(8, 0));
+            np.addView(iconButton(NovaIcon.PREV, GLASS, WHITE, 38, NovaMusicService.Player::prev));
+            np.addView(space(6, 0));
+            FrameLayout playBtn = iconButton(NovaIcon.PLAY, WHITE, NAVY, 42, NovaMusicService.Player::toggle);
+            npPlayIcon = (NovaIcon) playBtn.getChildAt(0);
+            np.addView(playBtn);
+            np.addView(space(6, 0));
+            np.addView(iconButton(NovaIcon.NEXT, GLASS, WHITE, 38, NovaMusicService.Player::next));
+            col.addView(np);
+            col.addView(space(0, 10));
+
+            // Permission / empty / loading message.
+            musicGate = vCol();
+            col.addView(musicGate);
+
+            // Song list (recycled rows, so big libraries stay cheap).
+            songList = new ListView(activity);
+            songList.setDivider(new ColorDrawable(STROKE));
+            songList.setDividerHeight(1);
+            songList.setSelector(new ColorDrawable(Color.TRANSPARENT));
+            songList.setVerticalScrollBarEnabled(false);
+            songList.setOverScrollMode(View.OVER_SCROLL_NEVER);
+            songList.setCacheColorHint(Color.TRANSPARENT);
+            songList.setBackground(frosted());
+            songList.setPadding(dp(14), dp(4), dp(14), dp(4));
+            songList.setClipToPadding(false);
+            songAdapter = new SongAdapter();
+            songList.setAdapter(songAdapter);
+            songList.setOnItemClickListener((parent, view, position, id) -> {
+                Sfx.click();
+                NovaMusicService.Player.playIndex(position);
+            });
+            songList.setSoundEffectsEnabled(false);
+            col.addView(songList, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            return col;
+        }
+
+        private String audioPermissionName() {
+            return Build.VERSION.SDK_INT >= 33 ? Manifest.permission.READ_MEDIA_AUDIO : Manifest.permission.READ_EXTERNAL_STORAGE;
+        }
+
+        private boolean hasAudioPermission() {
+            return activity.checkSelfPermission(audioPermissionName()) == PackageManager.PERMISSION_GRANTED;
+        }
+
+        /** The Music tab opened: ask for the audio permission now (and only now), then scan. */
+        private void onMusicOpened() {
+            if (hasAudioPermission()) {
+                if (!NovaMusicService.Player.isLoaded() && !NovaMusicService.Player.isLoading()) {
+                    NovaMusicService.Player.loadLibrary();
                 }
-                onTap(r, v -> {
-                    if (Music.isRadio() && Music.current(activity, prefs) == t) Music.toggle();
-                    else Music.playRadio(radioResults, idx);
-                });
-                radioList.addView(r);
-                radioList.addView(space(0, 8));
+            } else if (!prefs.getBoolean("music_permission_asked", false)) {
+                requestAudioPermission();
             }
+            refreshMusicViews();
         }
 
-        private void rebuildMusicList() {
-            rebuildRadioList();
-            if (musicList == null) return;
-            musicList.removeAllViews();
-            List<Music.Track> tracks = Music.tracks(activity, prefs);
-            for (int i = 0; i < tracks.size(); i++) {
-                final int idx = i;
-                Music.Track t = tracks.get(i);
-                boolean current = !Music.isRadio() && Music.currentIndex() == i;
-                boolean playing = current && Music.isPlaying();
-
-                LinearLayout r = listRow(current);
-                r.addView(playBadge(current, playing), new LinearLayout.LayoutParams(dp(38), dp(38)));
-                r.addView(space(14, 0));
-                LinearLayout w = vCol();
-                TextView title = bodyText(t.title, T_BODY, current ? GLOW : TEXT, 600);
-                title.setSingleLine(true);
-                title.setEllipsize(TextUtils.TruncateAt.END);
-                w.addView(title);
-                w.addView(bodyText(t.subtitle, T_CAPTION, TEXT_3, 400));
-                r.addView(w, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                if (t.uri != null) {
-                    r.addView(roundButton(NovaIcon.CLOSE, Color.TRANSPARENT, TEXT_3, 34, () -> removeUserTrack(t)));
-                }
-                onTap(r, v -> {
-                    if (!Music.isRadio() && Music.currentIndex() == idx) Music.toggle(); else Music.play(idx);
-                });
-                musicList.addView(r);
-                musicList.addView(space(0, 8));
-            }
-            if (tracks.isEmpty()) {
-                musicList.addView(emptyCard("No music yet. Tap Add files to pick audio from your device."));
-            }
-        }
-
-        private View playBadge(boolean current, boolean playing) {
-            FrameLayout badge = new FrameLayout(activity);
-            badge.setBackground(rounded(current ? GLOW : GLASS, 0, 999));
-            badge.addView(new NovaIcon(activity, playing ? NovaIcon.PAUSE : NovaIcon.PLAY, current ? INK : WHITE),
-                    new FrameLayout.LayoutParams(dp(14), dp(14), Gravity.CENTER));
-            return badge;
-        }
-
-        private void onMusicPicked(List<Uri> uris) {
-            if (uris == null || uris.isEmpty()) return;
-            String existing = prefs.getString(KEY_USER_TRACKS, "");
-            StringBuilder sb = new StringBuilder(existing);
-            Set<String> known = new HashSet<>();
-            for (String line : existing.split("\n")) {
-                int tab = line.indexOf('\t');
-                if (tab > 0) known.add(line.substring(0, tab));
-            }
-            int added = 0;
-            for (Uri u : uris) {
-                // Skip files already in the list (removing one copy would drop both).
-                if (u == null || !known.add(u.toString())) continue;
-                try {
-                    activity.getContentResolver().takePersistableUriPermission(u,
-                            Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                } catch (Throwable ignored) {
-                    // Not every provider grants persistable access; it still plays this session.
-                }
-                String name = displayName(u);
-                sb.append(u.toString()).append('\t').append(name.replace('\t', ' ').replace('\n', ' ')).append('\n');
-                added++;
-            }
-            if (added == 0) {
-                toast("Already in your music");
-                return;
-            }
-            prefs.edit().putString(KEY_USER_TRACKS, sb.toString()).apply();
-            Music.invalidate();
-            rebuildMusicList();
-            toast(added == 1 ? "Added 1 track" : "Added " + added + " tracks");
-        }
-
-        private void removeUserTrack(Music.Track t) {
-            String all = prefs.getString(KEY_USER_TRACKS, "");
-            StringBuilder sb = new StringBuilder();
-            for (String line : all.split("\n")) {
-                if (line.isEmpty() || line.startsWith(t.uri.toString() + "\t")) continue;
-                sb.append(line).append('\n');
-            }
-            prefs.edit().putString(KEY_USER_TRACKS, sb.toString()).apply();
+        private void requestAudioPermission() {
             try {
-                activity.getContentResolver().releasePersistableUriPermission(t.uri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            } catch (Throwable ignored) {}
-            Music.stopIfPlaying(t);
-            Music.invalidate();
-            rebuildMusicList();
+                audioPermission.launch(audioPermissionName());
+            } catch (Throwable t) {
+                Log.w(TAG, "permission request failed", t);
+            }
         }
 
-        private String displayName(Uri u) {
-            try (Cursor c = activity.getContentResolver().query(u,
-                    new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
-                if (c != null && c.moveToFirst()) {
-                    String n = c.getString(0);
-                    if (n != null) {
-                        int dot = n.lastIndexOf('.');
-                        return dot > 0 ? n.substring(0, dot) : n;
-                    }
+        private void openAppSettings() {
+            try {
+                activity.startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", activity.getPackageName(), null)));
+            } catch (Throwable t) {
+                toast("Open Settings > Apps > NovaLauncher > Permissions");
+            }
+        }
+
+        private void refreshMusicViews() {
+            if (npTitle == null || disposed) return;
+            NovaMusicService.Song s = NovaMusicService.Player.current();
+            npTitle.setText(s != null ? s.title : "Nothing playing");
+            npSub.setText(s != null ? s.artist : "Tap a song to play it");
+            npPlayIcon.setType(NovaMusicService.Player.isPlaying() ? NovaIcon.PAUSE : NovaIcon.PLAY);
+            boolean sh = NovaMusicService.Player.isShuffle();
+            shuffleLabel.setText(sh ? "Shuffle on" : "Shuffle");
+            shuffleLabel.setTextColor(sh ? NAVY : TEXT);
+            shuffleLabel.setBackground(pressable(rounded(sh ? WHITE : GLASS, 0, 3), 3));
+
+            musicGate.removeAllViews();
+            List<NovaMusicService.Song> songs = NovaMusicService.Player.songs();
+            if (!hasAudioPermission()) {
+                LinearLayout c = vCol();
+                c.setPadding(dp(16), dp(14), dp(16), dp(14));
+                c.setBackground(frosted());
+                c.addView(bodyText("NovaLauncher needs access to the music on this phone to list your songs. "
+                        + "It only reads audio files, nothing else.", T_LABEL, TEXT_2, 400));
+                c.addView(space(0, 10));
+                boolean asked = prefs.getBoolean("music_permission_asked", false);
+                c.addView(rectButton(asked ? "Allow in Settings" : "Allow access to music", WHITE, NAVY,
+                        () -> {
+                            if (asked && !activity.shouldShowRequestPermissionRationale(audioPermissionName())) openAppSettings();
+                            else requestAudioPermission();
+                        }), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38)));
+                musicGate.addView(c);
+                songList.setVisibility(View.GONE);
+            } else if (NovaMusicService.Player.isLoading() && songs.isEmpty()) {
+                musicGate.addView(emptyCard("Looking for songs\u2026"));
+                songList.setVisibility(View.GONE);
+            } else if (NovaMusicService.Player.loadError() != null) {
+                musicGate.addView(emptyCard(NovaMusicService.Player.loadError()));
+                songList.setVisibility(View.GONE);
+            } else if (songs.isEmpty()) {
+                musicGate.addView(emptyCard("No songs found on this phone. Songs you download or copy into Music show up here."));
+                songList.setVisibility(View.GONE);
+            } else {
+                songList.setVisibility(View.VISIBLE);
+            }
+            if (songAdapter != null) songAdapter.notifyDataSetChanged();
+        }
+
+        /** Recycled song rows for the ListView. */
+        private final class SongAdapter extends BaseAdapter {
+            @Override public int getCount() { return NovaMusicService.Player.songs().size(); }
+            @Override public Object getItem(int i) { return NovaMusicService.Player.songs().get(i); }
+            @Override public long getItemId(int i) { return NovaMusicService.Player.songs().get(i).id; }
+
+            @Override
+            public View getView(int i, View convert, ViewGroup parent) {
+                LinearLayout r;
+                TextView title, sub, dur;
+                if (convert instanceof LinearLayout) {
+                    r = (LinearLayout) convert;
+                    LinearLayout w = (LinearLayout) r.getChildAt(0);
+                    title = (TextView) w.getChildAt(0);
+                    sub = (TextView) w.getChildAt(1);
+                    dur = (TextView) r.getChildAt(1);
+                } else {
+                    r = hRow();
+                    r.setGravity(Gravity.CENTER_VERTICAL);
+                    r.setPadding(0, dp(9), 0, dp(9));
+                    LinearLayout w = vCol();
+                    title = bodyText("", T_LABEL, TEXT, 600);
+                    title.setSingleLine(true);
+                    title.setEllipsize(TextUtils.TruncateAt.END);
+                    w.addView(title);
+                    sub = bodyText("", T_CAPTION, TEXT_3, 400);
+                    sub.setSingleLine(true);
+                    sub.setEllipsize(TextUtils.TruncateAt.END);
+                    w.addView(sub);
+                    r.addView(w, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                    dur = bodyText("", T_CAPTION, TEXT_3, 500);
+                    r.addView(dur);
                 }
-            } catch (Throwable ignored) {}
-            String last = u.getLastPathSegment();
-            return last != null ? last : "Audio file";
+                NovaMusicService.Song s = NovaMusicService.Player.songs().get(i);
+                NovaMusicService.Song cur = NovaMusicService.Player.current();
+                boolean on = cur != null && cur.id == s.id;
+                title.setText(s.title);
+                title.setTextColor(on ? ACCENT : TEXT);
+                sub.setText(s.artist);
+                long sec = Math.max(0, s.durationMs / 1000);
+                dur.setText(String.format(Locale.ROOT, "%d:%02d", sec / 60, sec % 60));
+                return r;
+            }
         }
 
         // ---------------- Settings ----------------
@@ -1435,7 +1390,7 @@ public final class NovaModMenu {
             ScrollView scroll = scroller();
             LinearLayout col = vCol();
             scroll.addView(col);
-            col.addView(pageHeader("Engine", "SETTINGS",
+            col.addView(pageHeader("Engine", "Settings",
                     "Performance presets and the settings that matter most. Everything else is under Advanced.",
                     null, null));
             settingsBody = vCol();
@@ -1459,14 +1414,14 @@ public final class NovaModMenu {
             perf.addView(space(0, 12));
             LinearLayout seg = hRow();
             seg.setPadding(dp(4), dp(4), dp(4), dp(4));
-            seg.setBackground(rounded(GLASS, 0, 999));
+            seg.setBackground(rounded(GLASS, 0, 4));
             int cur = Perf.currentPreset();
             for (int p = 0; p < Perf.PRESETS.length; p++) {
                 final int preset = p;
                 boolean on = p == cur;
-                TextView b = bodyText(Perf.PRESETS[p], T_LABEL, on ? INK : TEXT, 600);
+                TextView b = bodyText(Perf.PRESETS[p], T_LABEL, on ? NAVY : TEXT, 600);
                 b.setGravity(Gravity.CENTER);
-                b.setBackground(on ? rounded(WHITE, 0, 999) : pressable(rounded(Color.TRANSPARENT, 0, 999), 999));
+                b.setBackground(on ? rounded(WHITE, 0, 3) : pressable(rounded(Color.TRANSPARENT, 0, 3), 3));
                 onTap(b, v -> applyPreset(preset));
                 seg.addView(b, new LinearLayout.LayoutParams(0, dp(36), 1f));
             }
@@ -1528,6 +1483,11 @@ public final class NovaModMenu {
                         openSettings(NormalNavKey.Settings.Control.INSTANCE);
                     }));
             ctl.addView(divider());
+            ctl.addView(switchRow("Tap to click in menus",
+                    "In inventories, chests and chat, a tap moves the cursor there and clicks (upstream's click mode). "
+                    + "Off: drag the cursor like a touchpad",
+                    ControlsSetup.tapToClick(), ControlsSetup::setTapToClick));
+            ctl.addView(divider());
             ctl.addView(linkRow("Controls & gamepad", "Pick a layout, open the control editor, gamepad mapping",
                     () -> openSettings(NormalNavKey.Settings.Control.INSTANCE)));
             settingsBody.addView(ctl);
@@ -1558,9 +1518,7 @@ public final class NovaModMenu {
             about.setPadding(dp(18), dp(16), dp(18), dp(16));
             LinearLayout top = hRow();
             top.setGravity(Gravity.CENTER_VERTICAL);
-            top.addView(displayText("NOVALAUNCHER", 26f, WHITE));
-            top.addView(space(10, 0));
-            top.addView(new DotCluster(activity, ORANGE), new LinearLayout.LayoutParams(dp(10), dp(10)));
+            top.addView(new Wordmark(activity), new LinearLayout.LayoutParams(dp(110), dp(32)));
             about.addView(top);
             about.addView(bodyText("Version " + appVersion(), T_CAPTION, TEXT_3, 400));
             about.addView(space(0, 10));
@@ -1568,24 +1526,25 @@ public final class NovaModMenu {
                     + "NovaLauncher is a modified version, also licensed under the GNU GPL v3, and "
                     + "comes with no warranty.", T_LABEL, TEXT_2, 400));
             about.addView(space(0, 6));
-            about.addView(bodyText("Fonts: Anton (The Anton Project Authors) and Inter (The Inter Project Authors), "
+            about.addView(bodyText("Fonts: Space Grotesk (The Space Grotesk Project Authors) and Inter (The Inter Project Authors), "
                     + "both SIL Open Font License 1.1; licence texts ship in the app. "
                     + "Bundled Vulkan driver: Mesa Turnip 26.2.3 (MIT), build by whitebelyash. "
                     + "MobileGlues (LGPL-2.1) and the other engine libraries are listed under Open source licenses. "
-                    + "Hero art is original NovaLauncher artwork.", T_CAPTION, TEXT_3, 400));
+                    + "News: Mojang's public launcher feeds. Mod updates: Modrinth API. "
+                    + "Background, NOVA wordmark and icon are original NovaLauncher artwork.", T_CAPTION, TEXT_3, 400));
             about.addView(space(0, 6));
             about.addView(bodyText("Minecraft is a trademark of Mojang Studios. NovaLauncher is not "
                     + "affiliated with Mojang or Microsoft.", T_CAPTION, TEXT_3, 400));
             about.addView(space(0, 12));
             LinearLayout links = hRow();
-            links.addView(smallPill("Source code", () -> openUrl(SOURCE_URL)));
+            links.addView(smallButton("Source code", () -> openUrl(SOURCE_URL)));
             links.addView(space(8, 0));
-            links.addView(smallPill("GPL-3.0", () -> openUrl(LICENSE_URL)));
+            links.addView(smallButton("GPL-3.0", () -> openUrl(LICENSE_URL)));
             links.addView(space(8, 0));
-            links.addView(smallPill("Open source licenses",
+            links.addView(smallButton("Open source licenses",
                     () -> openSettings(NormalNavKey.Settings.AboutInfo.INSTANCE)));
             links.addView(space(8, 0));
-            links.addView(smallPill("Turnip source", () -> openUrl(Perf.TURNIP_SOURCE_URL)));
+            links.addView(smallButton("Turnip source", () -> openUrl(Perf.TURNIP_SOURCE_URL)));
             HorizontalScrollView hs = new HorizontalScrollView(activity);
             hs.setHorizontalScrollBarEnabled(false);
             hs.addView(links);
@@ -1608,7 +1567,7 @@ public final class NovaModMenu {
         private void showPresetPicker() {
             List<String> labels = new ArrayList<>();
             for (int p = 0; p < Perf.PRESETS.length; p++) labels.add(Perf.PRESETS[p] + "  \u00b7  " + Perf.tagline(p));
-            showPicker("PERFORMANCE", labels, Perf.currentPreset(), this::applyPreset);
+            showPicker("Performance", labels, Perf.currentPreset(), this::applyPreset);
         }
 
         private boolean readBool(boolean def) {
@@ -1683,7 +1642,7 @@ public final class NovaModMenu {
                 labels.add(sizes[i] + " MB" + (sizes[i] == 32 ? "  (MobileGlues default)" : ""));
                 if (cur != null && cur == sizes[i]) sel = i;
             }
-            showPicker("SHADER CACHE", labels, sel, i -> {
+            showPicker("Shader cache", labels, sel, i -> {
                 Perf.putMgInt("maxGlslCacheSize", sizes[i]);
                 Perf.markCustom();
                 rebuildSettings();
@@ -1754,7 +1713,7 @@ public final class NovaModMenu {
                 badges.add(supportsHintVersion(r) ? MC_HINT_VERSION + "+" : null);
                 if (r.getUniqueIdentifier().equals(current)) sel = i;
             }
-            showPicker("RENDERER", labels, badges, sel, i -> {
+            showPicker("Renderer", labels, badges, sel, i -> {
                 try {
                     RendererSettings.INSTANCE.getRenderer().save(list.get(i).getUniqueIdentifier());
                 } catch (Throwable t) {
@@ -1802,7 +1761,7 @@ public final class NovaModMenu {
                 badges.add(NovaDrivers.TURNIP_ID.equals(d.getId()) ? "NEWER" : null);
                 if (d.getId().equals(current)) sel = i;
             }
-            showPicker("VULKAN DRIVER", labels, badges, sel, i -> {
+            showPicker("Vulkan driver", labels, badges, sel, i -> {
                 try {
                     RendererSettings.INSTANCE.getVulkanDriver().save(drivers.get(i).getId());
                 } catch (Throwable t) {
@@ -1866,7 +1825,7 @@ public final class NovaModMenu {
                 labels.add(r.getName() + (r.getJavaVersion() > 0 ? "  (Java " + r.getJavaVersion() + ")" : ""));
                 if (r.getName().equals(current)) sel = i;
             }
-            showPicker("JAVA RUNTIME", labels, sel, i -> {
+            showPicker("Java runtime", labels, sel, i -> {
                 try {
                     GameSettings.INSTANCE.getJavaRuntime().save(rts.get(i).getName());
                 } catch (Throwable t) {
@@ -1886,47 +1845,48 @@ public final class NovaModMenu {
             int count = installedVersions().size();
 
             if (acc != null) {
-                String name = acc.getUsername();
-                chipInitial.setText(name.isEmpty() ? "?" : name.substring(0, 1).toUpperCase(Locale.ROOT));
+                accountButtonText.setText(acc.getUsername());
                 signInButton.setVisibility(View.GONE);
             } else {
-                chipInitial.setText("+");
+                accountButtonText.setText("Sign in");
                 signInButton.setVisibility(View.VISIBLE);
             }
 
             if (v == null) {
-                heroLine1.setText("PICK A");
-                heroLine2.setText("VERSION.");
+                heroLine1.setText("Pick a version,");
+                heroLine2.setText("then jump in.");
                 heroBody.setText("Install a Minecraft version to get started. Vanilla, Fabric, Forge, "
                         + "NeoForge and Quilt are all one tap away.");
-                playSub.setText("Install a version");
-                versionBlockText.setText(count > 0 ? "Choose" : "None yet");
+                playLabel.setText(count > 0 ? "Choose version" : "Install a version");
+                versionButtonText.setText(count > 0 ? "Choose" : "None yet");
+            } else if (acc == null) {
+                heroLine1.setText("Sign in once.");
+                heroLine2.setText("Then play anywhere.");
+                heroBody.setText("Sign in with the Microsoft account that owns Minecraft: Java Edition, then hit Play.");
+                playLabel.setText("Play");
+                versionButtonText.setText(v.getVersionName());
             } else {
-                heroLine1.setText(acc != null ? "READY" : "SIGN IN");
-                heroLine2.setText(acc != null ? "TO PLAY." : "TO PLAY.");
-                heroBody.setText(acc != null
-                        ? "Java Edition in your pocket. Pick a version, add a shader kit, jump in."
-                        : "Sign in with the Microsoft account that owns Minecraft: Java Edition, then hit Play.");
-                playSub.setText(v.getVersionName());
-                versionBlockText.setText(v.getVersionName());
+                heroLine1.setText("Ready when you are.");
+                heroLine2.setText("Java, in your pocket.");
+                heroBody.setText("Pick a version, add a shader kit, or jump straight into a saved server.");
+                playLabel.setText("Play");
+                versionButtonText.setText(v.getVersionName());
             }
 
             StringBuilder st = new StringBuilder();
             st.append(acc != null ? accountKind(acc) + " as " + acc.getUsername() : "Not signed in");
             st.append("  \u00b7  ").append(count).append(count == 1 ? " version" : " versions");
-            st.append("  \u00b7  ").append(acc != null && v != null ? "Ready" : "Setup needed");
             statusText.setText(st.toString());
 
             int preset = Perf.currentPreset();
-            perfValue.setText((preset >= 0 ? Perf.PRESETS[preset] : "Custom") + "  \u00b7  " + resolutionPercent() + "% res");
-            engineRenderer.setText(rendererLabel());
-            Perf.Gpu gpu = Perf.gpu();
-            engineDriver.setText(gpu.shortName() + (gpu.vendor == Perf.VENDOR_ADRENO ? "  \u00b7  " + driverLabel() : ""));
+            String mem;
             try {
-                engineMemory.setText(_NumbersKt.getOrMin(GameSettings.INSTANCE.getRamAllocation()) + " MB memory");
+                mem = _NumbersKt.getOrMin(GameSettings.INSTANCE.getRamAllocation()) + " MB";
             } catch (Throwable t) {
-                engineMemory.setText("-");
+                mem = "-";
             }
+            engineLine.setText((preset >= 0 ? Perf.PRESETS[preset] : "Custom") + "  \u00b7  " + resolutionPercent()
+                    + "% resolution  \u00b7  " + rendererLabel() + "  \u00b7  " + mem + "   \u2197");
 
             if (currentPage == PAGE_VERSIONS) refreshVersionList();
             if (currentPage == PAGE_ACCOUNTS) refreshAccountList();
@@ -1993,18 +1953,8 @@ public final class NovaModMenu {
             handler.postDelayed(() -> {
                 refreshState();
                 refreshKit();
+                refreshFeedSources(false);
             }, 200);
-        }
-
-        private void refreshMusicViews() {
-            if (npTitle == null) return;
-            Music.Track t = Music.current(activity, prefs);
-            npTitle.setText(t != null ? t.title : "No music");
-            npSub.setText(t != null ? t.subtitle : "Add files on the Music page");
-            boolean playing = Music.isPlaying();
-            npPlayIcon.setType(playing ? NovaIcon.PAUSE : NovaIcon.PLAY);
-            npViz.setPlaying(playing);
-            if (currentPage == PAGE_MUSIC && visible) rebuildMusicList();
         }
 
         // ------------------------------------------------------------------
@@ -2024,9 +1974,28 @@ public final class NovaModMenu {
                 EventViewModel events = new ViewModelProvider((ViewModelStoreOwner) activity).get(EventViewModel.class);
                 // Same event upstream's Play button sends; upstream handles account checks.
                 events.sendEvent(new EventViewModel.Event.Launch.Game(v));
-                Music.pause();
             } catch (Throwable t) {
                 Log.e(TAG, "Launch event failed", t);
+                toast("Couldn't start the game");
+            }
+        }
+
+        /**
+         * Joins a saved server: upstream's own Launch.PlayServer event (the one its server list
+         * uses). Upstream adds --quickPlayMultiplayer host:port, or --server/--port on versions
+         * without Quick Play, and runs its usual account checks first.
+         */
+        private void joinServer(NovaFeeds.Server s) {
+            Version v = currentVersion();
+            if (v == null) {
+                showVersionPicker();
+                return;
+            }
+            try {
+                EventViewModel events = new ViewModelProvider((ViewModelStoreOwner) activity).get(EventViewModel.class);
+                events.sendEvent(new EventViewModel.Event.Launch.PlayServer(v, s.address));
+            } catch (Throwable t) {
+                Log.e(TAG, "PlayServer event failed", t);
                 toast("Couldn't start the game");
             }
         }
@@ -2103,7 +2072,7 @@ public final class NovaModMenu {
                 labels.add(v.getVersionName() + (v.isValid() ? "" : "  (needs repair)"));
                 if (current != null && v.getVersionName().equals(current.getVersionName())) sel = i;
             }
-            showPicker("CHOOSE VERSION", labels, sel, i -> {
+            showPicker("Choose version", labels, sel, i -> {
                 Version v = versions.get(i);
                 if (!v.isValid()) openVersionSettings(v); else selectVersion(v.getVersionName());
             });
@@ -2145,9 +2114,9 @@ public final class NovaModMenu {
         private void showPicker(String title, List<String> labels, List<String> badges, int selected, IntPick onPick) {
             if (disposed || activity.isFinishing()) return;
             LinearLayout box = vCol();
-            box.setBackground(rounded(0xF2141416, STROKE, 24));
+            box.setBackground(rounded(0xF5071B1F, STROKE, 6));
             box.setPadding(dp(18), dp(18), dp(18), dp(14));
-            box.addView(displayText(title, 22f, WHITE));
+            box.addView(displayText(title, 20f, WHITE));
             box.addView(space(0, 12));
             LinearLayout list = vCol();
             final Dialog[] holder = new Dialog[1];
@@ -2158,18 +2127,18 @@ public final class NovaModMenu {
                 r.setGravity(Gravity.CENTER_VERTICAL);
                 r.setPadding(dp(16), 0, dp(14), 0);
                 r.setMinimumHeight(dp(46));
-                r.setBackground(pressable(rounded(sel ? WHITE : GLASS, 0, 999), 999));
-                TextView tv = bodyText(labels.get(i), T_BODY, sel ? INK : TEXT, sel ? 600 : 500);
+                r.setBackground(pressable(rounded(sel ? WHITE : GLASS, 0, 3), 3));
+                TextView tv = bodyText(labels.get(i), T_BODY, sel ? NAVY : TEXT, sel ? 600 : 500);
                 tv.setSingleLine(true);
                 tv.setEllipsize(TextUtils.TruncateAt.END);
                 r.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
                 String badge = badges != null && i < badges.size() ? badges.get(i) : null;
                 if (badge != null) {
                     r.addView(space(8, 0));
-                    r.addView(tag(badge, sel ? INK : GLOW));
+                    r.addView(tag(badge, sel ? NAVY : ACCENT));
                     r.addView(space(8, 0));
                 }
-                if (sel) r.addView(new NovaIcon(activity, NovaIcon.CHECK, INK), new LinearLayout.LayoutParams(dp(16), dp(16)));
+                if (sel) r.addView(new NovaIcon(activity, NovaIcon.CHECK, NAVY), new LinearLayout.LayoutParams(dp(16), dp(16)));
                 onTap(r, x -> {
                     if (holder[0] != null) holder[0].dismiss();
                     onPick.onPick(idx);
@@ -2189,21 +2158,22 @@ public final class NovaModMenu {
         private void showConfirm(String title, String message, String confirm, Runnable onConfirm) {
             if (disposed || activity.isFinishing()) return;
             LinearLayout box = vCol();
-            box.setBackground(rounded(0xF2141416, STROKE, 24));
+            box.setBackground(rounded(0xF5071B1F, STROKE, 6));
             box.setPadding(dp(20), dp(20), dp(20), dp(16));
-            box.addView(displayText(title, 22f, WHITE));
+            box.addView(displayText(title, 20f, WHITE));
             box.addView(space(0, 10));
             box.addView(bodyText(message, T_BODY, TEXT_2, 400));
             box.addView(space(0, 18));
             LinearLayout foot = hRow();
             foot.setGravity(Gravity.END);
             final Dialog[] holder = new Dialog[1];
-            foot.addView(smallPill("Cancel", () -> { if (holder[0] != null) holder[0].dismiss(); }));
+            foot.addView(smallButton("Cancel", () -> { if (holder[0] != null) holder[0].dismiss(); }));
             foot.addView(space(8, 0));
             TextView ok = bodyText(confirm, T_LABEL, WHITE, 600);
             ok.setGravity(Gravity.CENTER);
             ok.setPadding(dp(16), 0, dp(16), 0);
-            ok.setBackground(pressable(rounded(DANGER, 0, 999), 999));
+            ok.setBackground(pressable(rounded(DANGER, 0, 3), 3));
+            ok.setTextColor(0xFF2A0505);
             onTap(ok, v -> { if (holder[0] != null) holder[0].dismiss(); onConfirm.run(); });
             foot.addView(ok, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)));
             box.addView(foot);
@@ -2283,18 +2253,21 @@ public final class NovaModMenu {
             return t;
         }
 
-        /** Anton condensed display text, always upper case. */
+        /** Space Grotesk bold: headlines and titles, sentence case. */
         private TextView displayText(String s, float sp, int color) {
             TextView t = new TextView(activity);
-            t.setAllCaps(true);
+            styleDisplay(t, s, sp);
+            t.setTextColor(color);
+            return t;
+        }
+
+        private void styleDisplay(TextView t, String s, float sp) {
             t.setText(s);
             t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
-            t.setTextColor(color);
-            t.setTypeface(display(activity));
+            t.setTypeface(display(activity, 700));
             t.setIncludeFontPadding(false);
-            t.setLetterSpacing(0.005f);
-            t.setLineSpacing(0, 0.92f);
-            return t;
+            t.setLetterSpacing(-0.015f);
+            t.setLineSpacing(0, 1.02f);
         }
 
         private View pageHeader(String overline, String title, String body, View primary, View secondary) {
@@ -2312,67 +2285,66 @@ public final class NovaModMenu {
             row.addView(words, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             if (primary != null) {
                 row.addView(space(14, 0));
-                row.addView(primary, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(42)));
+                row.addView(primary, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)));
             }
             if (secondary != null) {
                 row.addView(space(8, 0));
-                row.addView(secondary, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(42)));
+                row.addView(secondary, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)));
             }
             h.addView(row);
             return h;
         }
 
-        /** Small spaced-out label with an orange dot, used above titles and sections. */
+        /** Small spaced-out label in the accent colour, used above titles and sections. */
         private View overline(String s) {
-            LinearLayout r = hRow();
-            r.setGravity(Gravity.CENTER_VERTICAL);
-            r.addView(new DotMark(activity, ORANGE, ORANGE), new LinearLayout.LayoutParams(dp(6), dp(6)));
-            r.addView(space(8, 0));
-            TextView t = bodyText(s.toUpperCase(Locale.ROOT), T_OVERLINE, TEXT_2, 600);
+            TextView t = bodyText(s.toUpperCase(Locale.ROOT), T_OVERLINE, ACCENT, 600);
             t.setLetterSpacing(0.14f);
-            r.addView(t);
-            return r;
+            return t;
         }
 
-        /** White pill with ink text and an orange dot (primary action on dark pages). */
-        private View whitePill(String label, Runnable onClick) {
+        /** Rectangular button with an up-right arrow (navy on the hero, white elsewhere). */
+        private View rectButton(String label, int bg, int fg, Runnable onClick) {
             LinearLayout b = hRow();
-            b.setGravity(Gravity.CENTER);
-            b.setPadding(dp(18), 0, dp(16), 0);
-            b.addView(bodyText(label, T_LABEL, INK, 600));
+            b.setGravity(Gravity.CENTER_VERTICAL);
+            b.setPadding(dp(16), 0, dp(14), 0);
+            b.addView(bodyText(label, T_LABEL, fg, 600));
             b.addView(space(10, 0));
-            b.addView(new DotCluster(activity, ORANGE), new LinearLayout.LayoutParams(dp(8), dp(8)));
-            b.setBackground(pressable(rounded(WHITE, 0, 999), 999));
+            b.addView(new NovaIcon(activity, NovaIcon.ARROW_UR, fg), new LinearLayout.LayoutParams(dp(12), dp(12)));
+            int edge = bg == NAVY ? 0x66B4C8FF : 0;
+            b.setBackground(pressable(rounded(bg, edge, 3), 3));
             onTap(b, v -> onClick.run());
             return b;
         }
 
-        private View whitePillSmall(String label, Runnable onClick) {
-            TextView b = bodyText(label, 12f, INK, 600);
-            b.setGravity(Gravity.CENTER);
-            b.setPadding(dp(14), 0, dp(14), 0);
-            b.setMinHeight(dp(32));
-            b.setBackground(pressable(rounded(WHITE, 0, 999), 999));
-            onTap(b, v -> onClick.run());
-            b.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)));
-            return b;
-        }
-
-        private View outlinePill(String label, Runnable onClick) {
-            TextView b = bodyText(label, T_LABEL, WHITE, 600);
-            b.setGravity(Gravity.CENTER);
-            b.setPadding(dp(18), 0, dp(18), 0);
-            b.setBackground(pressable(rounded(0x14FFFFFF, 0x80FFFFFF, 999), 999));
+        private View outlineButton(String label, Runnable onClick) {
+            LinearLayout b = hRow();
+            b.setGravity(Gravity.CENTER_VERTICAL);
+            b.setPadding(dp(16), 0, dp(14), 0);
+            b.addView(bodyText(label, T_LABEL, WHITE, 600));
+            b.addView(space(10, 0));
+            b.addView(new NovaIcon(activity, NovaIcon.ARROW_UR, WHITE), new LinearLayout.LayoutParams(dp(12), dp(12)));
+            b.setBackground(pressable(rounded(0x14FFFFFF, 0x80FFFFFF, 3), 3));
             onTap(b, v -> onClick.run());
             return b;
         }
 
-        private View smallPill(String label, Runnable onClick) {
-            TextView b = bodyText(label, 12f, TEXT, 600);
+        private View whiteSmallButton(String label, Runnable onClick) {
+            TextView b = bodyText(label, 12f, NAVY, 600);
             b.setGravity(Gravity.CENTER);
             b.setPadding(dp(12), 0, dp(12), 0);
             b.setMinHeight(dp(30));
-            b.setBackground(pressable(rounded(GLASS, 0, 999), 999));
+            b.setBackground(pressable(rounded(WHITE, 0, 3), 3));
+            onTap(b, v -> onClick.run());
+            b.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30)));
+            return b;
+        }
+
+        private View smallButton(String label, Runnable onClick) {
+            TextView b = bodyText(label, 12f, TEXT, 600);
+            b.setGravity(Gravity.CENTER);
+            b.setPadding(dp(11), 0, dp(11), 0);
+            b.setMinHeight(dp(30));
+            b.setBackground(pressable(rounded(GLASS, STROKE, 3), 3));
             onTap(b, v -> onClick.run());
             b.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30)));
             return b;
@@ -2382,13 +2354,13 @@ public final class NovaModMenu {
             TextView t = bodyText(label, 11f, color, 600);
             t.setGravity(Gravity.CENTER);
             t.setPadding(dp(10), dp(5), dp(10), dp(5));
-            t.setBackground(rounded(Color.TRANSPARENT, color, 999));
+            t.setBackground(rounded(Color.TRANSPARENT, color, 3));
             return t;
         }
 
-        private FrameLayout roundButton(int icon, int bg, int fg, int sizeDp, Runnable onClick) {
+        private FrameLayout iconButton(int icon, int bg, int fg, int sizeDp, Runnable onClick) {
             FrameLayout f = new FrameLayout(activity);
-            f.setBackground(pressable(rounded(bg, 0, 999), 999));
+            f.setBackground(pressable(rounded(bg, 0, 4), 4));
             int is = Math.round(sizeDp * 0.40f);
             f.addView(new NovaIcon(activity, icon, fg), new FrameLayout.LayoutParams(dp(is), dp(is), Gravity.CENTER));
             f.setLayoutParams(new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)));
@@ -2398,8 +2370,8 @@ public final class NovaModMenu {
 
         private FrameLayout iconBadge(int icon, boolean active) {
             FrameLayout badge = new FrameLayout(activity);
-            badge.setBackground(rounded(active ? GLOW : GLASS, 0, 999));
-            badge.addView(new NovaIcon(activity, icon, active ? INK : WHITE),
+            badge.setBackground(rounded(active ? WHITE : GLASS, 0, 4));
+            badge.addView(new NovaIcon(activity, icon, active ? NAVY : WHITE),
                     new FrameLayout.LayoutParams(dp(17), dp(17), Gravity.CENTER));
             return badge;
         }
@@ -2408,7 +2380,7 @@ public final class NovaModMenu {
             LinearLayout r = hRow();
             r.setGravity(Gravity.CENTER_VERTICAL);
             r.setPadding(dp(12), dp(10), dp(12), dp(10));
-            r.setBackground(pressable(rounded(selected ? CARD_HI : CARD, selected ? 0x80F4EE7A : STROKE, 20), 20));
+            r.setBackground(pressable(rounded(selected ? CARD_HI : CARD, selected ? 0x99B4C8FF : STROKE, 6), 6));
             return r;
         }
 
@@ -2453,7 +2425,7 @@ public final class NovaModMenu {
             r.setGravity(Gravity.CENTER_VERTICAL);
             r.setPadding(0, dp(12), 0, dp(12));
             r.addView(labelBlock(title, sub), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            TextView v = bodyText(value, T_LABEL, GLOW, 600);
+            TextView v = bodyText(value, T_LABEL, ACCENT, 600);
             v.setSingleLine(true);
             v.setMaxWidth(dp(220));
             v.setEllipsize(TextUtils.TruncateAt.END);
@@ -2487,8 +2459,8 @@ public final class NovaModMenu {
             Switch sw = new Switch(activity);
             sw.setChecked(checked);
             int[][] states = {{android.R.attr.state_checked}, {}};
-            sw.setThumbTintList(new ColorStateList(states, new int[]{INK, WHITE}));
-            sw.setTrackTintList(new ColorStateList(states, new int[]{GLOW, 0x66FFFFFF}));
+            sw.setThumbTintList(new ColorStateList(states, new int[]{WHITE, 0xFFC9D2D0}));
+            sw.setTrackTintList(new ColorStateList(states, new int[]{BLUE, 0x40FFFFFF}));
             sw.setOnCheckedChangeListener((b, c) -> onChange.onChange(c));
             // Click after the toggle, so turning "Button sounds" off is silent.
             onTap(sw, v -> {});
@@ -2508,7 +2480,7 @@ public final class NovaModMenu {
             LinearLayout top = hRow();
             top.setGravity(Gravity.CENTER_VERTICAL);
             top.addView(labelBlock(title, sub), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            TextView value = displayText(label.label(progress), 20f, GLOW);
+            TextView value = displayText(label.label(progress), 18f, ACCENT);
             top.addView(value);
             c.addView(top);
             SeekBar sb = new SeekBar(activity);
@@ -2519,7 +2491,7 @@ public final class NovaModMenu {
             GradientDrawable thumb = new GradientDrawable();
             thumb.setShape(GradientDrawable.OVAL);
             thumb.setColor(WHITE);
-            thumb.setStroke(dp(4), INK);
+            thumb.setStroke(dp(4), NAVY);
             thumb.setSize(dp(22), dp(22));
             sb.setThumb(thumb);
             sb.setSplitTrack(false);
@@ -2548,11 +2520,11 @@ public final class NovaModMenu {
             return g;
         }
 
-        /** Dark translucent card with a faint light edge: static "frosted glass", no live blur. */
+        /** Translucent dark teal card with a faint light edge: static, no live blur. */
         private Drawable frosted() {
             GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                    new int[]{0xB31A1A1E, 0x99101012});
-            g.setCornerRadius(dp(22));
+                    new int[]{0xC2071C20, 0xA6051316});
+            g.setCornerRadius(dp(6));
             g.setStroke(Math.max(1, dp(1)), STROKE);
             return g;
         }
@@ -2566,284 +2538,6 @@ public final class NovaModMenu {
         }
     }
 
-    // ==================================================================
-    // Music player (process-wide, main-thread only)
-    // ==================================================================
-    private static final class Music {
-        static final class Track {
-            final String title, subtitle, asset;
-            final Uri uri;
-            /** Jamendo radio only: stream URL plus attribution (artist, licence and its URL, track page). */
-            final String stream, artist, license, licenseUrl, shareUrl;
-
-            Track(String title, String subtitle, String asset, Uri uri) {
-                this.title = title; this.subtitle = subtitle; this.asset = asset; this.uri = uri;
-                this.stream = null; this.artist = null; this.license = null; this.licenseUrl = null; this.shareUrl = null;
-            }
-
-            Track(String title, String subtitle, String stream, String artist, String license,
-                  String licenseUrl, String shareUrl) {
-                this.title = title; this.subtitle = subtitle; this.asset = null; this.uri = null;
-                this.stream = stream; this.artist = artist; this.license = license;
-                this.licenseUrl = licenseUrl; this.shareUrl = shareUrl;
-            }
-        }
-
-        private static Context app;
-        private static MediaPlayer player;
-        private static boolean prepared = false;     // player finished prepareAsync
-        private static boolean startWhenPrepared = false;
-        private static List<Track> cache;
-        private static int index = 0;
-        private static String currentKey;            // identity of the track at `index`
-        private static boolean playing = false;
-        private static AudioFocusRequest focusRequest;
-        private static final List<Runnable> listeners = new ArrayList<>();
-        // Jamendo radio queue (separate from the local list above).
-        private static List<Track> radio = new ArrayList<>();
-        private static int radioIndex = 0;
-        private static boolean radioMode = false;
-
-        static void init(Context c) { if (app == null) app = c.getApplicationContext(); }
-        static void addListener(Runnable r) { if (!listeners.contains(r)) listeners.add(r); }
-        static void removeListener(Runnable r) { listeners.remove(r); }
-        static boolean isPlaying() { return playing || (player != null && startWhenPrepared); }
-        static int currentIndex() { return index; }
-        static boolean isRadio() { return radioMode; }
-        static void invalidate() { cache = null; }
-
-        private static void notifyListeners() {
-            for (Runnable r : new ArrayList<>(listeners)) {
-                try { r.run(); } catch (Throwable t) { Log.w(TAG, "music listener", t); }
-            }
-        }
-
-        static List<Track> tracks(Context c, SharedPreferences prefs) {
-            if (cache != null) return cache;
-            List<Track> out = new ArrayList<>();
-            try (BufferedReader br = new BufferedReader(new InputStreamReader(
-                    c.getAssets().open("nova_music/tracks.tsv"), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = br.readLine()) != null) {
-                    String[] p = line.split("\t");
-                    if (p.length >= 3) out.add(new Track(p[1], "Nova original \u00b7 " + p[2], "nova_music/" + p[0], null));
-                }
-            } catch (Throwable t) {
-                Log.w(TAG, "No bundled Nova beats", t);
-            }
-            for (String line : prefs.getString(KEY_USER_TRACKS, "").split("\n")) {
-                int tab = line.indexOf('\t');
-                if (tab <= 0) continue;
-                out.add(new Track(line.substring(tab + 1), "Your file", null, Uri.parse(line.substring(0, tab))));
-            }
-            cache = out;
-            // Keep `index` on the same track when the list changes (e.g. a file above it was removed).
-            int found = -1;
-            if (currentKey != null) {
-                for (int i = 0; i < out.size(); i++) {
-                    if (currentKey.equals(key(out.get(i)))) { found = i; break; }
-                }
-            }
-            if (found >= 0) {
-                index = found;
-            } else {
-                if (index >= out.size()) index = 0;
-                currentKey = out.isEmpty() ? null : key(out.get(index));
-            }
-            return out;
-        }
-
-        private static String key(Track t) {
-            return t.asset != null ? "asset:" + t.asset : "uri:" + t.uri;
-        }
-
-        static Track current(Context c, SharedPreferences prefs) {
-            if (radioMode && !radio.isEmpty()) return radio.get(Math.min(radioIndex, radio.size() - 1));
-            List<Track> t = tracks(c, prefs);
-            return t.isEmpty() ? null : t.get(Math.min(index, t.size() - 1));
-        }
-
-        static void toggle() {
-            if (isPlaying()) pause();
-            else if (player != null) resume();
-            else restart();
-        }
-
-        static void next() {
-            if (radioMode) { int n = radio.size(); if (n > 0) playRadio(radio, (radioIndex + 1) % n); return; }
-            int n = size(); if (n > 0) play((index + 1) % n);
-        }
-
-        static void prev() {
-            if (radioMode) { int n = radio.size(); if (n > 0) playRadio(radio, (radioIndex - 1 + n) % n); return; }
-            int n = size(); if (n > 0) play((index - 1 + n) % n);
-        }
-
-        /** Starts the current track of whichever queue is active. */
-        private static void restart() {
-            if (radioMode && !radio.isEmpty()) playRadio(radio, radioIndex);
-            else play(index);
-        }
-
-        /** Plays a Jamendo stream; the list becomes the radio queue. */
-        static void playRadio(List<Track> list, int i) {
-            if (app == null || list == null || list.isEmpty()) return;
-            if (list != radio) radio = new ArrayList<>(list);
-            radioIndex = Math.max(0, Math.min(i, radio.size() - 1));
-            radioMode = true;
-            start(radio.get(radioIndex));
-        }
-
-        private static int size() {
-            return app == null ? 0 : tracks(app, app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)).size();
-        }
-
-        static void play(int i) {
-            if (app == null) return;
-            List<Track> list = tracks(app, app.getSharedPreferences(PREFS, Context.MODE_PRIVATE));
-            if (list.isEmpty()) return;
-            index = Math.max(0, Math.min(i, list.size() - 1));
-            Track t = list.get(index);
-            currentKey = key(t);
-            radioMode = false;
-            start(t);
-        }
-
-        private static void start(Track t) {
-            release();
-            if (!requestFocus()) {
-                notifyListeners();
-                return;
-            }
-            MediaPlayer mp = new MediaPlayer();
-            player = mp;
-            prepared = false;
-            startWhenPrepared = true;
-            try {
-                mp.setAudioAttributes(new AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build());
-                if (t.stream != null) {
-                    mp.setDataSource(t.stream);
-                } else if (t.asset != null) {
-                    try (AssetFileDescriptor fd = app.getAssets().openFd(t.asset)) {
-                        mp.setDataSource(fd.getFileDescriptor(), fd.getStartOffset(), fd.getLength());
-                    }
-                } else {
-                    mp.setDataSource(app, t.uri);
-                }
-                mp.setOnPreparedListener(p -> {
-                    if (player != p) return;
-                    prepared = true;
-                    // Paused (or the game started) while preparing: stay paused.
-                    if (!startWhenPrepared) return;
-                    startWhenPrepared = false;
-                    p.start();
-                    playing = true;
-                    notifyListeners();
-                });
-                mp.setOnCompletionListener(p -> { if (player == p) next(); });
-                mp.setOnErrorListener((p, what, extra) -> {
-                    Log.w(TAG, "MediaPlayer error " + what + "/" + extra + " for " + t.title);
-                    if (player == p) {
-                        release();
-                        Toast.makeText(app, "Can't play \u201c" + t.title + "\u201d", Toast.LENGTH_SHORT).show();
-                        notifyListeners();
-                    }
-                    return true;
-                });
-                mp.prepareAsync();
-            } catch (Throwable e) {
-                Log.w(TAG, "Failed to play " + t.title, e);
-                release();
-                Toast.makeText(app, "Can't play \u201c" + t.title + "\u201d", Toast.LENGTH_SHORT).show();
-            }
-            notifyListeners();
-        }
-
-        static void pause() {
-            boolean changed = isPlaying();
-            startWhenPrepared = false;
-            if (player != null && playing) {
-                try { player.pause(); } catch (Throwable ignored) {}
-            }
-            playing = false;
-            abandonFocus();
-            if (changed) notifyListeners();
-        }
-
-        static void resume() {
-            if (player == null) { restart(); return; }
-            if (!requestFocus()) { notifyListeners(); return; }
-            if (!prepared) {
-                // Still preparing: start as soon as it is ready.
-                startWhenPrepared = true;
-                notifyListeners();
-                return;
-            }
-            try {
-                player.start();
-                playing = true;
-            } catch (Throwable t) {
-                restart();
-                return;
-            }
-            notifyListeners();
-        }
-
-        /** Frees the player and audio focus (the launcher is finishing). */
-        static void shutdown() {
-            release();
-            notifyListeners();
-        }
-
-        static void stopIfPlaying(Track t) {
-            if (radioMode) return;
-            Track cur = cache != null && index < cache.size() ? cache.get(index) : null;
-            if (cur != null && cur.uri != null && cur.uri.equals(t.uri)) {
-                release();
-                index = 0;
-                currentKey = null;
-                notifyListeners();
-            }
-        }
-
-        private static void release() {
-            if (player != null) {
-                try { player.release(); } catch (Throwable ignored) {}
-            }
-            player = null;
-            prepared = false;
-            startWhenPrepared = false;
-            playing = false;
-            abandonFocus();
-        }
-
-        private static boolean requestFocus() {
-            AudioManager am = (AudioManager) app.getSystemService(Context.AUDIO_SERVICE);
-            if (am == null) return true;
-            if (focusRequest == null) {
-                focusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                        .setAudioAttributes(new AudioAttributes.Builder()
-                                .setUsage(AudioAttributes.USAGE_MEDIA)
-                                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                                .build())
-                        // Deliver focus changes on the main thread: pause() touches the player and UI.
-                        .setOnAudioFocusChangeListener(change -> {
-                            if (change <= 0) pause();
-                        }, new Handler(Looper.getMainLooper()))
-                        .build();
-            }
-            return am.requestAudioFocus(focusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
-        }
-
-        private static void abandonFocus() {
-            if (app == null || focusRequest == null) return;
-            AudioManager am = (AudioManager) app.getSystemService(Context.AUDIO_SERVICE);
-            if (am != null) am.abandonAudioFocusRequest(focusRequest);
-        }
-    }
 
     // ==================================================================
     // Button click sound (process-wide)
@@ -3030,128 +2724,6 @@ public final class NovaModMenu {
         });
     }
 
-    // ==================================================================
-    // Jamendo radio (Creative Commons music, official API v3.0)
-    // ==================================================================
-    /**
-     * Fetches Creative Commons tracks from Jamendo's public API
-     * (https://developer.jamendo.com/v3.0/tracks) and hands their stream URLs to
-     * MediaPlayer. Every track keeps its artist and licence for attribution.
-     * The client id comes from BuildConfig.JAMENDO_CLIENT_ID (CI secret
-     * JAMENDO_CLIENT_ID); without it the radio stays off.
-     */
-    static final class Radio {
-        static final String API = "https://api.jamendo.com/v3.0/tracks/";
-        /** Chip label -> Jamendo tag. */
-        static final String[][] GENRES = {
-                {"CHILL", "chillout"}, {"ELECTRONIC", "electronic"}, {"LOFI", "lofi"},
-                {"ROCK", "rock"}, {"AMBIENT", "ambient"},
-        };
-
-        interface Callback { void done(List<Music.Track> tracks, String error); }
-
-        private static final java.util.concurrent.ExecutorService io =
-                java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
-                    Thread t = new Thread(r, "NovaRadio");
-                    t.setDaemon(true);
-                    return t;
-                });
-        private static final Handler main = new Handler(Looper.getMainLooper());
-        private static int generation = 0;
-
-        static String clientId() {
-            String id = BuildConfig.JAMENDO_CLIENT_ID;
-            return id == null ? "" : id.trim();
-        }
-
-        static boolean available() { return !clientId().isEmpty(); }
-
-        /** tag or query: exactly one is non-null. Result arrives on the main thread; older requests are dropped. */
-        static void fetch(String tag, String query, Callback cb) {
-            final int gen = ++generation;
-            final String id = clientId();
-            io.execute(() -> {
-                List<Music.Track> out = new ArrayList<>();
-                String err = null;
-                java.net.HttpURLConnection c = null;
-                try {
-                    StringBuilder u = new StringBuilder(API)
-                            .append("?client_id=").append(enc(id))
-                            .append("&format=json&limit=40&audioformat=mp32&include=licenses")
-                            .append("&type=single+albumtrack");
-                    if (tag != null) u.append("&fuzzytags=").append(enc(tag)).append("&boost=popularity_month");
-                    if (query != null) u.append("&search=").append(enc(query));
-                    c = (java.net.HttpURLConnection) java.net.URI.create(u.toString()).toURL().openConnection();
-                    c.setConnectTimeout(10_000);
-                    c.setReadTimeout(15_000);
-                    c.setRequestProperty("Accept", "application/json");
-                    int code = c.getResponseCode();
-                    if (code != 200) throw new java.io.IOException("HTTP " + code);
-                    String body;
-                    try (java.io.InputStream in = c.getInputStream()) {
-                        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
-                        byte[] buf = new byte[8192];
-                        int r;
-                        while ((r = in.read(buf)) > 0) {
-                            bo.write(buf, 0, r);
-                            if (bo.size() > 4 * 1024 * 1024) throw new java.io.IOException("response too large");
-                        }
-                        body = new String(bo.toByteArray(), StandardCharsets.UTF_8);
-                    }
-                    JSONObject root = new JSONObject(body);
-                    JSONObject headers = root.optJSONObject("headers");
-                    if (headers != null && !"success".equals(headers.optString("status", "success"))) {
-                        String m = headers.optString("error_message", "");
-                        throw new java.io.IOException("Jamendo: " + (m.isEmpty() ? "request refused" : m));
-                    }
-                    JSONArray results = root.optJSONArray("results");
-                    for (int i = 0; results != null && i < results.length(); i++) {
-                        JSONObject t = results.optJSONObject(i);
-                        if (t == null) continue;
-                        String audio = t.optString("audio", "");
-                        if (!audio.startsWith("https://") && !audio.startsWith("http://")) continue;
-                        String name = t.optString("name", "Untitled");
-                        String artist = t.optString("artist_name", "Unknown artist");
-                        String ccUrl = t.optString("license_ccurl", "");
-                        String license = licenseLabel(ccUrl, t.optJSONObject("licenses"));
-                        out.add(new Music.Track(name, artist + " \u00b7 " + license + " \u00b7 Jamendo",
-                                audio, artist, license, ccUrl, t.optString("shareurl", "")));
-                    }
-                    if (out.isEmpty()) err = "No tracks found";
-                } catch (Throwable t) {
-                    Log.w(TAG, "Jamendo request failed", t);
-                    String m = t.getMessage();
-                    err = m != null && m.startsWith("Jamendo: ") ? m
-                            : "Radio is offline. Check your connection.";
-                } finally {
-                    if (c != null) c.disconnect();
-                }
-                final String e = err;
-                main.post(() -> { if (gen == generation) cb.done(out, e); });
-            });
-        }
-
-        /** "http://creativecommons.org/licenses/by-nc-sa/3.0/" -> "CC BY-NC-SA 3.0". */
-        static String licenseLabel(String ccUrl, JSONObject flags) {
-            java.util.regex.Matcher m = java.util.regex.Pattern
-                    .compile("creativecommons\\.org/licenses/([a-z-]+)/([0-9.]+)")
-                    .matcher(ccUrl == null ? "" : ccUrl);
-            if (m.find()) return "CC " + m.group(1).toUpperCase(java.util.Locale.ROOT) + " " + m.group(2);
-            if (ccUrl != null && ccUrl.contains("publicdomain")) return "CC0 / Public domain";
-            if (flags != null) {
-                StringBuilder sb = new StringBuilder("CC BY");
-                if ("true".equals(flags.optString("ccnc"))) sb.append("-NC");
-                if ("true".equals(flags.optString("ccnd"))) sb.append("-ND");
-                if ("true".equals(flags.optString("ccsa"))) sb.append("-SA");
-                return sb.toString();
-            }
-            return "Creative Commons";
-        }
-
-        private static String enc(String s) throws java.io.UnsupportedEncodingException {
-            return java.net.URLEncoder.encode(s, "UTF-8");
-        }
-    }
 
     // ==================================================================
     // GPU detection + performance presets (process-wide, main thread except detection)
@@ -3159,9 +2731,10 @@ public final class NovaModMenu {
     /**
      * Detects the GPU once per system build (GL_RENDERER from a throwaway 1x1 EGL pbuffer
      * context on a background thread; Build.SOC_MANUFACTURER / HARDWARE as fallback) and
-     * maps it to a vendor and a rough tier. Presets only write upstream's own settings
-     * (resolution scale, RAM, JVM args, sustained-performance, refresh rate) and the global
-     * MobileGlues config (shader cache size), so the engine reads them as usual.
+     * maps it to a vendor and a rough tier. Presets only write upstream's own resolution
+     * scale (and, for Shaders, the RAM allocation). Everything else (GC flags, sustained
+     * performance mode, refresh rate, MobileGlues' shader cache, the Vulkan driver) stays at
+     * upstream's defaults; values that build #18 changed are put back once (see migrateV2).
      */
     static final class Perf {
         static final int VENDOR_UNKNOWN = 0, VENDOR_ADRENO = 1, VENDOR_MALI = 2, VENDOR_OTHER = 3;
@@ -3175,18 +2748,15 @@ public final class NovaModMenu {
         private static final String KEY_FP = "gpu_fingerprint";
         private static final String KEY_PRESET = "perf_preset";     // -1 = custom
         private static final String KEY_DEFAULTS = "perf_first_run_defaults_v1";
-        private static final String KEY_NOVA_JVM = "perf_nova_jvm_args";
+        private static final String KEY_MIGRATED = "perf_upstream_defaults_v2";
+        private static final String KEY_NOVA_JVM = "perf_nova_jvm_args";   // written by build #18
 
-        // Resolution % by [preset][tier]; "about 70-80%" for shaders on mid-range GPUs.
-        private static final int[][] RES = {{50, 60, 70}, {70, 80, 90}, {65, 75, 80}};
-        // MobileGlues shader (GLSL translation) cache, MB, by preset.
-        private static final int[] GLSL_CACHE = {64, 128, 256};
-        // GC flags by preset; all are standard HotSpot product flags (Java 8 to 25).
-        private static final String[] JVM = {
-                "-XX:+UseG1GC -XX:MaxGCPauseMillis=50",
-                "-XX:+UseG1GC -XX:MaxGCPauseMillis=40 -XX:+ParallelRefProcEnabled",
-                "-XX:+UseG1GC -XX:MaxGCPauseMillis=30 -XX:+ParallelRefProcEnabled -XX:G1ReservePercent=20",
-        };
+        // Resolution % by [preset][tier]. Balanced is upstream's defaults plus about 80%.
+        private static final int[][] RES = {{50, 60, 65}, {70, 80, 80}, {60, 70, 75}};
+        /** Upstream's MobileGlues default shader cache (MobileGluesRenderer: maxGlslCacheSize = 32). */
+        private static final int UPSTREAM_GLSL_CACHE = 32;
+        /** Values build #18's presets wrote, so they can be told apart from the user's own. */
+        private static final int[] OLD_GLSL_CACHE = {64, 128, 256};
 
         static final class Gpu {
             final int vendor;
@@ -3213,7 +2783,7 @@ public final class NovaModMenu {
             String adviceLine() {
                 if (vendor == VENDOR_ADRENO) {
                     return "Snapdragon / Adreno: MobileGlues by default (the renderer that runs 26.3). "
-                            + "Kopper Zink can use the bundled Turnip 26.2.3.";
+                            + "The bundled Turnip 26.2.3 is optional, for Kopper Zink.";
                 }
                 if (vendor == VENDOR_MALI) {
                     return "MediaTek / Mali: MobileGlues by default. Turnip is Adreno-only, so it isn't offered here.";
@@ -3236,8 +2806,9 @@ public final class NovaModMenu {
             String renderer = prefs.getString(KEY_RENDERER, null);
             boolean fresh = renderer != null && Build.FINGERPRINT.equals(prefs.getString(KEY_FP, null));
             gpu = classify(fresh ? renderer : "", app);
+            // Settings are ready once MainActivity.onCreate has finished.
+            main.post(Perf::migrateV2);
             if (fresh) {
-                // Settings and renderers are ready once MainActivity.onCreate has finished.
                 main.post(Perf::applyFirstRunDefaults);
             } else {
                 detect();
@@ -3341,9 +2912,14 @@ public final class NovaModMenu {
 
             int tier = TIER_MID;
             int num = firstNumber(lr);
-            if (vendor == VENDOR_ADRENO && num > 0) {
-                if (num >= 730) tier = TIER_HIGH;
-                else if (num >= 640) tier = TIER_MID;
+            if (vendor == VENDOR_ADRENO && num >= 100 && num < 1000) {
+                // Adreno x-y-z: the first digit is the generation, the second the class inside
+                // it (810 = Snapdragon 7-series, 830 = 8 Elite). Comparing the whole number would
+                // put an 810 above a 740.
+                int gen = num / 100, cls = (num / 10) % 10;
+                if (gen >= 8) tier = cls >= 2 ? TIER_HIGH : TIER_MID;
+                else if (gen == 7) tier = cls >= 3 ? TIER_HIGH : TIER_MID;
+                else if (gen == 6) tier = cls >= 5 ? TIER_MID : TIER_LOW;
                 else tier = TIER_LOW;
             } else if (vendor == VENDOR_MALI) {
                 if (lr.contains("immortalis") || num >= 710) tier = TIER_HIGH;
@@ -3371,8 +2947,8 @@ public final class NovaModMenu {
         static String tagline(int preset) {
             switch (preset) {
                 case BATTERY: return "cooler, longer play";
-                case SHADERS: return "steadier FPS with shader packs";
-                default: return "smooth everyday play";
+                case SHADERS: return "lower resolution + more RAM for shader packs";
+                default: return "upstream defaults at 80% resolution";
             }
         }
 
@@ -3399,10 +2975,9 @@ public final class NovaModMenu {
         }
 
         static String summary(Context c, int preset) {
-            return "Resolution " + resolutionFor(preset) + "%  \u00b7  " + ramFor(c, preset) + " MB  \u00b7  shader cache "
-                    + GLSL_CACHE[preset] + " MB  \u00b7  "
-                    + (preset == BALANCED ? "max refresh rate" : "sustained performance") + "  \u00b7  G1 GC, "
-                    + (preset == BATTERY ? "50" : preset == BALANCED ? "40" : "30") + " ms pauses";
+            String ram = preset == SHADERS ? ramFor(c, preset) + " MB RAM" : "launcher's default RAM";
+            return "Resolution " + resolutionFor(preset) + "%  \u00b7  " + ram
+                    + "  \u00b7  everything else at the engine's defaults";
         }
 
         static void applyPreset(Context c, int preset) {
@@ -3412,31 +2987,48 @@ public final class NovaModMenu {
                 RendererSettings.INSTANCE.getResolutionRatio().save(resolutionFor(preset));
             } catch (Throwable t) { Log.w(TAG, "preset: resolution", t); }
             try {
-                GameSettings.INSTANCE.getRamAllocation().save(ramFor(c, preset));
+                // Shaders gets more RAM; the other presets go back to upstream's automatic amount.
+                if (preset == SHADERS) GameSettings.INSTANCE.getRamAllocation().save(ramFor(c, preset));
+                else GameSettings.INSTANCE.getRamAllocation().reset();
             } catch (Throwable t) { Log.w(TAG, "preset: memory", t); }
-            try {
-                RendererSettings.INSTANCE.getSustainedPerformance().save(preset != BALANCED);
-                RendererSettings.INSTANCE.getRequestMaxRefreshRate().save(preset == BALANCED);
-            } catch (Throwable t) { Log.w(TAG, "preset: power", t); }
-            putMgInt("maxGlslCacheSize", GLSL_CACHE[preset]);
-            applyJvmArgs(preset);
             prefs.edit().putInt(KEY_PRESET, preset).apply();
             notifyListeners();
         }
 
-        /** Only replaces JVM args that are empty or were written by an earlier Nova preset. */
-        private static void applyJvmArgs(int preset) {
+        /**
+         * Once: puts back the engine values build #18 changed (sustained-performance mode, which
+         * caps CPU/GPU clocks; the G1 GC flags; MobileGlues' bigger shader cache; the Vulkan
+         * driver switch). A value is only reset when it still holds what Nova wrote.
+         */
+        static void migrateV2() {
+            if (prefs == null || prefs.getBoolean(KEY_MIGRATED, false)) return;
+            boolean touched = prefs.getBoolean(KEY_DEFAULTS, false) || prefs.getInt(KEY_PRESET, -1) >= 0;
             try {
-                String cur = GameSettings.INSTANCE.getJvmArgs().getValue();
-                String ours = prefs.getString(KEY_NOVA_JVM, null);
-                String now = cur == null ? "" : cur.trim();
-                if (now.isEmpty() || now.equals(ours)) {
-                    GameSettings.INSTANCE.getJvmArgs().save(JVM[preset]);
-                    prefs.edit().putString(KEY_NOVA_JVM, JVM[preset]).apply();
-                } else {
-                    Log.i(TAG, "preset: keeping the user's own JVM arguments");
+                if (touched) {
+                    RendererSettings.INSTANCE.getSustainedPerformance().reset();
+                    String ours = prefs.getString(KEY_NOVA_JVM, null);
+                    String cur = GameSettings.INSTANCE.getJvmArgs().getValue();
+                    if (ours != null && cur != null && cur.trim().equals(ours)) GameSettings.INSTANCE.getJvmArgs().reset();
+                    Integer cache = mgInt("maxGlslCacheSize");
+                    if (cache != null) {
+                        for (int v : OLD_GLSL_CACHE) {
+                            if (cache == v) { putMgInt("maxGlslCacheSize", UPSTREAM_GLSL_CACHE); break; }
+                        }
+                    }
+                    if (NovaDrivers.TURNIP_ID.equals(RendererSettings.INSTANCE.getVulkanDriver().getValue())) {
+                        RendererSettings.INSTANCE.getVulkanDriver().reset();
+                    }
+                    int p = prefs.getInt(KEY_PRESET, -1);
+                    if (p >= 0 && p < PRESETS.length) {
+                        RendererSettings.INSTANCE.getResolutionRatio().save(resolutionFor(p));
+                        if (p != SHADERS) GameSettings.INSTANCE.getRamAllocation().reset();
+                    }
                 }
-            } catch (Throwable t) { Log.w(TAG, "preset: jvm args", t); }
+                prefs.edit().putBoolean(KEY_MIGRATED, true).remove(KEY_NOVA_JVM).apply();
+                Log.i(TAG, "Engine values from build #18 restored to upstream defaults");
+            } catch (Throwable t) {
+                Log.w(TAG, "migrateV2 skipped", t);
+            }
         }
 
         static Integer mgInt(String entry) {
@@ -3472,28 +3064,13 @@ public final class NovaModMenu {
                 if (!hasMg) return; // renderers not loaded yet; try again next start
                 if (renderer == null || renderer.isEmpty()) RendererSettings.INSTANCE.getRenderer().save(mg);
 
-                // Vulkan driver for Zink: the newer bundled Turnip on Adreno.
-                if (gpu().vendor == VENDOR_ADRENO) {
-                    String drv = RendererSettings.INSTANCE.getVulkanDriver().getValue();
-                    if ("default turnip".equals(drv)) {
-                        for (Driver d : DriverPluginManager.INSTANCE.getDriverList()) {
-                            if (NovaDrivers.TURNIP_ID.equals(d.getId())) {
-                                RendererSettings.INSTANCE.getVulkanDriver().save(d.getId());
-                                break;
-                            }
-                        }
-                    }
-                }
+                // The Vulkan driver stays upstream's default. The bundled Turnip 26.2.3 is offered
+                // in the driver picker on Adreno; MobileGlues (the default renderer) doesn't use it.
 
-                // Balanced preset, but only where upstream defaults are still in place.
+                // Balanced preset (80% resolution), but only where upstream's default is still in place.
                 boolean resDefault = RendererSettings.INSTANCE.getResolutionRatio().getValue() == 100
                         && RendererSettings.INSTANCE.getResolutionRule().getValue() == ResolutionRule.PERCENTAGE;
                 if (resDefault) RendererSettings.INSTANCE.getResolutionRatio().save(resolutionFor(BALANCED));
-                if (GameSettings.INSTANCE.getRamAllocation().getValue() == null) {
-                    GameSettings.INSTANCE.getRamAllocation().save(ramFor(app, BALANCED));
-                }
-                if (mgInt("maxGlslCacheSize") == null) putMgInt("maxGlslCacheSize", GLSL_CACHE[BALANCED]);
-                applyJvmArgs(BALANCED);
                 prefs.edit().putBoolean(KEY_DEFAULTS, true).putInt(KEY_PRESET, resDefault ? BALANCED : -1).apply();
                 Log.i(TAG, "First-run defaults applied for " + gpu().describe());
                 notifyListeners();
@@ -3525,7 +3102,10 @@ public final class NovaModMenu {
      * Installs a few performance / shader projects from Modrinth's public API v2 into the
      * selected version: mods into <gameDir>/mods, shader packs into <gameDir>/shaderpacks.
      * Picks the newest release that matches the version's Minecraft version and mod loader,
-     * follows required dependencies (Iris needs Sodium), downloads only from
+     * follows required dependencies (Iris needs Sodium). A dependency that names an exact
+     * Modrinth version_id is installed at that version (Iris 1.11.x for 26.3 requires Sodium
+     * 0.9.2, not the newest Sodium); another build of that mod already in mods/ is renamed
+     * to .disabled rather than deleted. Downloads only from
      * cdn.modrinth.com and checks Modrinth's SHA-512 before the file is moved into place.
      */
     static final class Kit {
@@ -3584,6 +3164,8 @@ public final class NovaModMenu {
         static void addListener(Runnable r) { if (!listeners.contains(r)) listeners.add(r); }
         static void removeListener(Runnable r) { listeners.remove(r); }
 
+        static String userAgent() { return userAgent; }
+
         private static void changed() {
             for (Runnable r : new ArrayList<>(listeners)) {
                 try { r.run(); } catch (Throwable t) { Log.w(TAG, "kit listener", t); }
@@ -3629,8 +3211,8 @@ public final class NovaModMenu {
                 String[] names = dir.list();
                 if (names == null) return false;
                 for (String n : names) {
+                    if (n.toLowerCase(Locale.ROOT).endsWith(".disabled")) continue;
                     String ln = norm(n);
-                    if (ln.endsWith(".disabled")) continue;
                     for (String p : prefixes) if (ln.startsWith(norm(p))) return true;
                 }
             } catch (Throwable ignored) {}
@@ -3657,7 +3239,7 @@ public final class NovaModMenu {
                 String error = null;
                 List<String> installed = new ArrayList<>();
                 try {
-                    installProject(v, item.slug, item.shader, mc, loader, k, installed, 0);
+                    installProject(v, item.slug, null, item.shader, mc, loader, k, installed, 0);
                 } catch (Throwable t) {
                     Log.w(TAG, "Kit install failed: " + item.slug, t);
                     error = t.getMessage() != null ? t.getMessage() : "download failed";
@@ -3679,11 +3261,20 @@ public final class NovaModMenu {
             });
         }
 
-        /** Resolves and downloads one project (and its required dependencies for mods). */
-        private static void installProject(Version v, String projectOrSlug, boolean shader, String mc, String loader,
-                                           String busyKey, List<String> done, int depth) throws Exception {
+        /** A JSON string field, or "" when it is missing or JSON null (Android's optString gives "null"). */
+        private static String str(JSONObject o, String key) {
+            return o == null || o.isNull(key) ? "" : o.optString(key, "");
+        }
+
+        /**
+         * Resolves and downloads one project (and its required dependencies for mods).
+         * {@code pinned} is an exact Modrinth version a dependant asked for, or null for the
+         * newest release matching {@code mc} / {@code loader}.
+         */
+        private static void installProject(Version v, String projectOrSlug, JSONObject pinned, boolean shader, String mc,
+                                           String loader, String busyKey, List<String> done, int depth) throws Exception {
             if (depth > 3) return;
-            JSONObject ver = pickVersion(projectOrSlug, shader, mc, loader);
+            JSONObject ver = pinned != null ? pinned : pickVersion(projectOrSlug, shader, mc, loader);
             if (ver == null) {
                 throw new java.io.IOException("no build for " + (mc != null ? "Minecraft " + mc : "this version")
                         + (shader ? "" : " / " + loaderLabel(loader)) + " on Modrinth yet");
@@ -3693,13 +3284,24 @@ public final class NovaModMenu {
                 for (int i = 0; deps != null && i < deps.length(); i++) {
                     JSONObject dep = deps.optJSONObject(i);
                     if (dep == null || !"required".equals(dep.optString("dependency_type"))) continue;
-                    String pid = dep.optString("project_id", "");
+                    String pid = str(dep, "project_id");
+                    String vid = str(dep, "version_id");
+                    JSONObject depVer = vid.isEmpty() ? null : getJson(API + "version/" + enc(vid));
+                    if (pid.isEmpty()) pid = str(depVer, "project_id");
                     if (pid.isEmpty()) continue;
                     JSONObject proj = getJson(API + "project/" + enc(pid));
-                    String depSlug = proj.optString("slug", pid);
+                    String depSlug = str(proj, "slug");
+                    if (depSlug.isEmpty()) depSlug = pid;
                     Item known = find(depSlug);
-                    if (known != null && isInstalled(v, depSlug, known.filePrefixes)) continue;
-                    installProject(v, depSlug, false, mc, loader, busyKey, done, depth + 1);
+                    if (depVer != null) {
+                        // Exact version required (e.g. Iris -> Sodium 0.9.2): skip only if that very file is there.
+                        JSONObject pf = primaryFile(depVer);
+                        String want = pf != null ? new File(str(pf, "filename")).getName() : "";
+                        if (!want.isEmpty() && new File(new File(NovaTuning.gameDir(v), "mods"), want).isFile()) continue;
+                    } else if (known != null && isInstalled(v, depSlug, known.filePrefixes)) {
+                        continue;
+                    }
+                    installProject(v, depSlug, depVer, false, mc, loader, busyKey, done, depth + 1);
                 }
             }
             JSONObject file = primaryFile(ver);
@@ -3715,7 +3317,25 @@ public final class NovaModMenu {
             File dir = new File(NovaTuning.gameDir(v), shader ? "shaderpacks" : "mods");
             if (!dir.isDirectory() && !dir.mkdirs()) throw new java.io.IOException("can't create " + dir.getName());
             download(url, sha512, new File(dir, name), busyKey);
+            if (pinned != null) disableOtherBuilds(dir, name, find(projectOrSlug));
             done.add(ver.optString("name", name));
+        }
+
+        /** After a pinned install: other builds of the same mod in mods/ are renamed to .disabled. */
+        private static void disableOtherBuilds(File dir, String keep, Item item) {
+            if (item == null) return;
+            String[] names = dir.list();
+            if (names == null) return;
+            for (String n : names) {
+                if (n.equals(keep) || !n.toLowerCase(Locale.ROOT).endsWith(".jar")) continue;
+                String ln = norm(n);
+                boolean same = false;
+                for (String p : item.filePrefixes) if (ln.startsWith(norm(p))) { same = true; break; }
+                if (!same) continue;
+                File f = new File(dir, n);
+                if (!f.renameTo(new File(dir, n + ".disabled"))) Log.w(TAG, "could not disable " + n);
+                else Log.i(TAG, "Kit: disabled " + n + " (replaced by " + keep + ")");
+            }
         }
 
         private static JSONObject pickVersion(String project, boolean shader, String mc, String loader) throws Exception {
@@ -3845,21 +3465,29 @@ public final class NovaModMenu {
         static final String FILE_NAME = "nova-phone.json";
         static final String MARKER_NAME = "\"Nova Phone\"";
         private static final String KEY_DONE = "controls_nova_phone_added_v1";
+        private static final String KEY_UPGRADED = "controls_nova_phone_v2_upgrade";
+        /** The exact Nova Phone file build #18 shipped (layout v1): SHA-256 and size. */
+        private static final String BUILD18_SHA256 = "33988fb7f8406355331999aa1d85d85921ef719d137e53cab9732490f1ed71e8";
+        private static final long BUILD18_SIZE = 26247L;
         private static volatile boolean running = false;
 
         /**
          * Existing installs: copies the layout into upstream's layout folder once, unselected.
          * Fresh installs get it from upstream's own first-run unpack (default_layout.json is
-         * the Nova Phone layout in this build), so nothing is added twice.
+         * the Nova Phone layout in this build), so nothing is added twice. Also, once: a layout
+         * file that is still byte-for-byte build #18's Nova Phone is replaced by the new
+         * version; any file the user edited (or any other layout) is left alone.
          */
         static void addNovaLayoutOnce(Context app) {
             SharedPreferences p = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-            if (p.getBoolean(KEY_DONE, false) || running) return;
+            final boolean added = p.getBoolean(KEY_DONE, false);
+            final boolean upgraded = p.getBoolean(KEY_UPGRADED, false);
+            if ((added && upgraded) || running) return;
             running = true;
             Thread th = new Thread(() -> {
                 try {
-                    int r = addIfMissing(app);
-                    if (r >= 0) p.edit().putBoolean(KEY_DONE, true).apply();
+                    if (!upgraded && upgradeBuild18Layouts(app) >= 0) p.edit().putBoolean(KEY_UPGRADED, true).apply();
+                    if (!added && addIfMissing(app) >= 0) p.edit().putBoolean(KEY_DONE, true).apply();
                 } finally {
                     running = false;
                 }
@@ -3873,6 +3501,60 @@ public final class NovaModMenu {
             Thread th = new Thread(() -> addIfMissing(app), "NovaControls");
             th.setDaemon(true);
             th.start();
+        }
+
+        /** -1: folder not ready (try later), otherwise the number of files replaced. */
+        private static int upgradeBuild18Layouts(Context app) {
+            try {
+                File dir = NovaTuning.controlLayoutsDir();
+                if (dir == null || !dir.isDirectory()) return -1;
+                File[] files = dir.listFiles((d, n) -> n.toLowerCase(Locale.ROOT).endsWith(".json"));
+                if (files == null) return -1;
+                byte[] fresh = null;
+                int replaced = 0;
+                for (File f : files) {
+                    if (f.length() != BUILD18_SIZE || !BUILD18_SHA256.equals(sha256(f))) continue;
+                    if (fresh == null) {
+                        try (java.io.InputStream in = app.getAssets().open(ASSET)) {
+                            java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                            byte[] buf = new byte[16384];
+                            int r;
+                            while ((r = in.read(buf)) > 0) bo.write(buf, 0, r);
+                            fresh = bo.toByteArray();
+                        }
+                    }
+                    File tmp = new File(dir, "." + f.getName() + ".nova-tmp");
+                    try (java.io.FileOutputStream os = new java.io.FileOutputStream(tmp)) {
+                        os.write(fresh);
+                        os.getFD().sync();
+                    }
+                    if (tmp.renameTo(f)) {
+                        replaced++;
+                        Log.i(TAG, "Updated the unedited Nova Phone layout " + f.getName() + " to v2");
+                    } else {
+                        tmp.delete();
+                    }
+                }
+                if (replaced > 0) NovaTuning.refreshControlLayouts();
+                return replaced;
+            } catch (Throwable t) {
+                Log.w(TAG, "Could not update the Nova Phone layout", t);
+                return -1;
+            }
+        }
+
+        private static String sha256(File f) {
+            try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+                java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+                byte[] buf = new byte[16384];
+                int r;
+                while ((r = in.read(buf)) > 0) md.update(buf, 0, r);
+                StringBuilder hex = new StringBuilder();
+                for (byte b : md.digest()) hex.append(String.format(Locale.ROOT, "%02x", b));
+                return hex.toString();
+            } catch (Throwable t) {
+                return null;
+            }
         }
 
         /** -1: folder not ready (try later), 0: already present, 1: added. */
@@ -3914,36 +3596,73 @@ public final class NovaModMenu {
             }
         }
 
+        private static final String KEY_TAP = "controls_tap_to_click_v1";
+
+        /**
+         * Once per install: menus use upstream's "click" mouse mode, so a tap in an inventory,
+         * chest or chat moves the cursor there and clicks, and a press-and-drag drags items.
+         * Upstream's default is "slide" (a touchpad: a tap clicks wherever the cursor already
+         * is), which is why taps on slots seemed to do nothing. Only switched while it is still
+         * upstream's default; the Settings switch changes it either way.
+         */
+        static void applyTapToClickOnce(Context app) {
+            SharedPreferences p = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            if (p.getBoolean(KEY_TAP, false)) return;
+            try {
+                if (ControlSettings.INSTANCE.getMouseControlMode().getValue() == MouseControlMode.SLIDE) {
+                    ControlSettings.INSTANCE.getMouseControlMode().save(MouseControlMode.CLICK);
+                }
+                p.edit().putBoolean(KEY_TAP, true).apply();
+            } catch (Throwable t) {
+                Log.w(TAG, "tap-to-click setup skipped", t);
+            }
+        }
+
+        static boolean tapToClick() {
+            try {
+                return ControlSettings.INSTANCE.getMouseControlMode().getValue() == MouseControlMode.CLICK;
+            } catch (Throwable t) {
+                return false;
+            }
+        }
+
+        static void setTapToClick(boolean on) {
+            try {
+                ControlSettings.INSTANCE.getMouseControlMode().save(on ? MouseControlMode.CLICK : MouseControlMode.SLIDE);
+            } catch (Throwable t) {
+                Log.w(TAG, "mouse mode", t);
+            }
+        }
+
         static String statusLine(Context c) {
-            return "Frosted layout with an analog stick and thumb-reach jump, sneak and inventory. "
+            return "Analog stick, thumb-reach jump, sneak and inventory, controls kept below the status bar; buttons hide in menus. "
                     + "Select it in Controls; your own layouts are never changed.";
         }
     }
 
     // ==================================================================
-    // Custom-drawn views
+    // Custom-drawn views (all static: decoded once, drawn as plain bitmaps and shapes)
     // ==================================================================
 
     /**
-     * Full-bleed hero art (original NovaLauncher artwork, assets/nova_art/nova_hero.webp)
-     * with a soft scrim for legible white headlines and thin grid lines. On inner pages it
-     * shows a frosted copy: the art downscaled once and drawn back up with filtering, then
-     * darkened. Both bitmaps are made once off the main thread; drawing is two bitmap blits.
-     * Reports size changes so the layout can switch between compact and wide and fit the headline.
+     * The launcher background: original grainy dark-teal art (assets/nova_art/nova_bg.webp),
+     * decoded once off the main thread at a sample size that fits the screen, drawn
+     * center-cropped, with a dark wash on the inner pages. No live blur, no animation.
+     * Reports size changes so the layout can switch between compact and wide.
      */
     private static final class Backdrop extends FrameLayout {
         interface SizeListener { void onSize(int w, int h); }
 
-        private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
-        private final Paint scrim = new Paint();
+        private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.DITHER_FLAG);
+        private final Paint fill = new Paint();
         private final Rect src = new Rect();
         private final RectF dst = new RectF();
         private final SizeListener listener;
-        private volatile Bitmap sharp, soft;
+        private volatile Bitmap art;
         private boolean dimmed = false;
         private boolean loading = false;
         private Shader shade;
-        private int shadeH = -1;
+        private int shadeW = -1;
 
         Backdrop(Context c, SizeListener l) {
             super(c);
@@ -3959,15 +3678,14 @@ public final class NovaModMenu {
         }
 
         void releaseArt() {
-            sharp = null;
-            soft = null;
+            art = null;
         }
 
         @Override
         protected void onSizeChanged(int w, int h, int ow, int oh) {
             super.onSizeChanged(w, h, ow, oh);
             if (w != ow || h != oh) post(() -> listener.onSize(w, h));
-            if (w > 0 && h > 0 && sharp == null) loadArt(w, h);
+            if (w > 0 && h > 0 && art == null) loadArt(w, h);
         }
 
         private void loadArt(int w, int h) {
@@ -3975,36 +3693,27 @@ public final class NovaModMenu {
             loading = true;
             final Context app = getContext().getApplicationContext();
             Thread th = new Thread(() -> {
-                Bitmap s = null, f = null;
+                Bitmap b = null;
                 try {
                     BitmapFactory.Options o = new BitmapFactory.Options();
                     o.inJustDecodeBounds = true;
-                    try (java.io.InputStream in = app.getAssets().open(HERO_ASSET)) {
+                    try (java.io.InputStream in = app.getAssets().open(BG_ASSET)) {
                         BitmapFactory.decodeStream(in, null, o);
                     }
                     int sample = 1;
                     while (o.outWidth / (sample * 2) >= w && o.outHeight / (sample * 2) >= h) sample *= 2;
                     BitmapFactory.Options o2 = new BitmapFactory.Options();
                     o2.inSampleSize = sample;
-                    try (java.io.InputStream in = app.getAssets().open(HERO_ASSET)) {
-                        s = BitmapFactory.decodeStream(in, null, o2);
-                    }
-                    if (s != null) {
-                        // Cheap static blur: 1/16 scale, back up to 1/4, filtered both ways.
-                        Bitmap tiny = Bitmap.createScaledBitmap(s, Math.max(8, s.getWidth() / 16),
-                                Math.max(4, s.getHeight() / 16), true);
-                        f = Bitmap.createScaledBitmap(tiny, Math.max(16, s.getWidth() / 4),
-                                Math.max(8, s.getHeight() / 4), true);
-                        if (tiny != f) tiny.recycle();
+                    try (java.io.InputStream in = app.getAssets().open(BG_ASSET)) {
+                        b = BitmapFactory.decodeStream(in, null, o2);
                     }
                 } catch (Throwable t) {
-                    Log.w(TAG, "Hero art unavailable", t);
+                    Log.w(TAG, "Background art unavailable", t);
                 }
-                final Bitmap fs = s, ff = f;
+                final Bitmap fb = b;
                 post(() -> {
                     loading = false;
-                    sharp = fs;
-                    soft = ff;
+                    art = fb;
                     invalidate();
                 });
             }, "NovaArt");
@@ -4015,141 +3724,128 @@ public final class NovaModMenu {
         @Override
         protected void onDraw(Canvas c) {
             int w = getWidth(), h = getHeight();
-            Bitmap b = dimmed && soft != null ? soft : sharp;
+            Bitmap b = art;
             if (b == null) {
-                // Before the art is decoded: the sky's warm cream-to-gold.
-                scrim.setShader(new LinearGradient(0, 0, 0, h, new int[]{0xFF3A3728, 0xFF15140F}, null, Shader.TileMode.CLAMP));
-                c.drawRect(0, 0, w, h, scrim);
-                scrim.setShader(null);
+                c.drawColor(0xFF06171A);
             } else {
-                // Center-crop.
                 float scale = Math.max(w / (float) b.getWidth(), h / (float) b.getHeight());
                 float sw = w / scale, sh = h / scale;
-                int sx = Math.round((b.getWidth() - sw) / 2f), sy = Math.round((b.getHeight() - sh) * 0.45f);
+                int sx = Math.round((b.getWidth() - sw) / 2f), sy = Math.round((b.getHeight() - sh) / 2f);
                 src.set(sx, sy, sx + Math.round(sw), sy + Math.round(sh));
                 dst.set(0, 0, w, h);
                 c.drawBitmap(b, src, dst, paint);
             }
             if (dimmed) {
-                c.drawColor(0xC20E0E10);
+                c.drawColor(0xB3041013);
             } else {
-                // One scrim, strong at the top (headline, performance tile over the bright sky),
-                // lighter through the middle, darkest at the bottom (copy and cards). Tuned so
-                // white headline text stays above 3:1 and small copy near 4.5:1 on the art.
-                if (shadeH != h) {
-                    shadeH = h;
-                    shade = new LinearGradient(0, 0, 0, h,
-                            new int[]{0xCC0E0E10, 0x730E0E10, 0x8C0E0E10, 0xD90E0E10},
-                            new float[]{0f, 0.42f, 0.52f, 1f}, Shader.TileMode.CLAMP);
+                // Keep the headline side dark enough for white type (left 55%).
+                if (shadeW != w) {
+                    shadeW = w;
+                    shade = new LinearGradient(0, 0, w, 0, new int[]{0x99041013, 0x4D041013, 0x00041013},
+                            new float[]{0f, 0.45f, 0.75f}, Shader.TileMode.CLAMP);
                 }
-                scrim.setShader(shade);
-                c.drawRect(0, 0, w, h, scrim);
-                scrim.setShader(null);
+                fill.setShader(shade);
+                c.drawRect(0, 0, w, h, fill);
+                fill.setShader(null);
             }
-            // Thin grid lines (reference a): four columns inside the content padding + one rule.
-            scrim.setColor(GRID);
-            float density = getResources().getDisplayMetrics().density;
-            float lw = Math.max(1f, density * 0.5f);
-            float left = getPaddingLeft(), right = w - getPaddingRight();
-            float span = right - left;
-            for (int i = 0; i <= 4; i++) {
-                float x = left + span * i / 4f;
-                c.drawRect(x - lw / 2f, 0, x + lw / 2f, h, scrim);
-            }
-            float ruleY = getPaddingTop() + density * 54f;
-            c.drawRect(0, ruleY, w, ruleY + lw, scrim);
         }
     }
 
-    /** A filled circle, optionally with a small accent dot (wordmark mark, status dots). */
-    private static final class DotMark extends View {
-        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final int base, accent;
+    /** The NOVA wordmark (original art, assets/nova_art/nova_wordmark.png), fitted to the view. */
+    private static final class Wordmark extends View {
+        private static Bitmap shared;
+        private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
+        private final RectF dst = new RectF();
 
-        DotMark(Context c, int base, int accent) {
+        Wordmark(Context c) {
             super(c);
-            this.base = base;
-            this.accent = accent;
+            if (shared == null) {
+                try (java.io.InputStream in = c.getAssets().open(WORDMARK_ASSET)) {
+                    BitmapFactory.Options o = new BitmapFactory.Options();
+                    o.inSampleSize = 2;   // 870 px source; the bar shows it at about 100 dp
+                    shared = BitmapFactory.decodeStream(in, null, o);
+                } catch (Throwable t) {
+                    Log.w(TAG, "Wordmark missing", t);
+                }
+            }
+            setContentDescription("NovaLauncher");
         }
 
         @Override
         protected void onDraw(Canvas c) {
-            float s = Math.min(getWidth(), getHeight());
-            p.setColor(base);
-            c.drawCircle(getWidth() / 2f, getHeight() / 2f, s / 2f, p);
-            if (accent != base) {
-                p.setColor(accent);
-                c.drawCircle(getWidth() / 2f + s * 0.22f, getHeight() / 2f - s * 0.22f, s * 0.2f, p);
-            }
+            Bitmap b = shared;
+            if (b == null) return;
+            float s = Math.min(getWidth() / (float) b.getWidth(), getHeight() / (float) b.getHeight());
+            float dw = b.getWidth() * s, dh = b.getHeight() * s;
+            float top = (getHeight() - dh) / 2f;
+            dst.set(0, top, dw, top + dh);
+            c.drawBitmap(b, null, dst, paint);
         }
     }
 
-    /** Three small square dots in a ":." cluster: the orange accent from reference (a). */
-    private static final class DotCluster extends View {
-        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+    /** A headline line filled with the blue-to-purple accent gradient (shader set once per size). */
+    private static final class GradientText extends TextView {
+        private int shaderW = -1;
 
-        DotCluster(Context c, int color) {
+        GradientText(Context c) {
             super(c);
-            p.setColor(color);
         }
 
         @Override
-        protected void onDraw(Canvas c) {
-            float s = Math.min(getWidth(), getHeight());
-            float d = s * 0.3f;
-            float ox = (getWidth() - s) / 2f, oy = (getHeight() - s) / 2f;
-            c.drawRect(ox, oy, ox + d, oy + d, p);
-            c.drawRect(ox, oy + s - d, ox + d, oy + s, p);
-            c.drawRect(ox + s - d, oy + (s - d) / 2f, ox + s, oy + (s + d) / 2f, p);
+        protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            super.onLayout(changed, l, t, r, b);
+            float tw = getPaint().measureText(getText().toString());
+            int w = Math.max(1, Math.round(Math.min(tw, getWidth())));
+            if (w != shaderW) {
+                shaderW = w;
+                getPaint().setShader(new LinearGradient(0, 0, w, 0, BLUE, PURPLE, Shader.TileMode.CLAMP));
+                invalidate();
+            }
+        }
+
+        @Override
+        public void setText(CharSequence text, BufferType type) {
+            super.setText(text, type);
+            shaderW = -1;
+            requestLayout();
         }
     }
 
-    /** Rounded bar visualizer that animates only while music plays. */
-    private static final class Visualizer extends View {
+    /** Active nav tab: a short gradient underline under the label. */
+    private static final class UnderlineDrawable extends Drawable {
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final RectF r = new RectF();
-        private boolean playing;
+        private final int thickness, inset;
+        private int shaderW = -1;
 
-        Visualizer(Context c) { super(c); }
-
-        void setPlaying(boolean on) {
-            playing = on;
-            invalidate();
+        UnderlineDrawable(int thickness, int inset) {
+            this.thickness = thickness;
+            this.inset = inset;
         }
 
         @Override
-        public void onVisibilityAggregated(boolean isVisible) {
-            super.onVisibilityAggregated(isVisible);
-            // The animation loop stops while hidden; restart it when shown again.
-            if (isVisible) invalidate();
-        }
-
-        @Override
-        protected void onDraw(Canvas c) {
-            float w = getWidth(), h = getHeight();
-            if (w <= 0 || h <= 0) return;
-            int bars = 12;
-            float gap = w / bars, bw = gap * 0.55f;
-            double t = System.nanoTime() / 1e9;
-            for (int i = 0; i < bars; i++) {
-                double v = playing
-                        ? 0.25 + 0.75 * Math.abs(Math.sin(t * (2.1 + (i % 5) * 0.37) + i * 0.6))
-                        : 0.14 + 0.08 * Math.abs(Math.sin(i * 0.9));
-                float bh = (float) Math.max(bw, v * h);
-                float x = i * gap + (gap - bw) / 2f;
-                p.setColor(playing ? (i % 4 == 0 ? GLOW : WHITE) : 0x40FFFFFF);
-                r.set(x, h - bh, x + bw, h);
-                c.drawRoundRect(r, bw / 2f, bw / 2f, p);
+        public void draw(Canvas c) {
+            Rect b = getBounds();
+            int w = b.width() - 2 * inset;
+            if (w <= 0) return;
+            if (w != shaderW) {
+                shaderW = w;
+                p.setShader(new LinearGradient(b.left + inset, 0, b.right - inset, 0, BLUE, PURPLE, Shader.TileMode.CLAMP));
             }
-            if (playing && isShown()) postInvalidateOnAnimation();
+            float y = b.bottom - thickness - b.height() * 0.12f;
+            c.drawRect(b.left + inset, y, b.right - inset, y + thickness, p);
         }
+
+        @Override public void setAlpha(int a) { p.setAlpha(a); }
+        @Override public void setColorFilter(android.graphics.ColorFilter f) { p.setColorFilter(f); }
+        @SuppressWarnings("deprecation") // still abstract on every API level
+        @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
     }
 
     /** Clean outline icons on a 24-unit grid with round caps, drawn in one colour (original set). */
     static final class NovaIcon extends View {
         static final int HOME = 0, MUSIC = 1, INFO = 2, GRID = 3, USER = 4, CUBE = 5, PUZZLE = 6,
                 GEAR = 7, PLAY = 8, PAUSE = 9, NEXT = 10, PREV = 11, CLOSE = 12, ARROW = 13,
-                DOWN = 14, CHECK = 15, SPARK = 16;
+                DOWN = 14, CHECK = 15, SPARK = 16, ARROW_UR = 17;
 
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path path = new Path();
@@ -4262,6 +3958,12 @@ public final class NovaModMenu {
                     break;
                 case CHECK:
                     path.moveTo(5, 12.5f); path.lineTo(10, 17.5f); path.lineTo(19.5f, 7);
+                    c.drawPath(path, p);
+                    break;
+                case ARROW_UR:
+                    p.setStrokeWidth(2.6f);
+                    c.drawLine(6, 18, 18, 6, p);
+                    path.moveTo(8.5f, 6); path.lineTo(18, 6); path.lineTo(18, 15.5f);
                     c.drawPath(path, p);
                     break;
                 case SPARK:

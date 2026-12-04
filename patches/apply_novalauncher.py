@@ -9,27 +9,28 @@ Run from the root of a ZalithLauncher2 checkout:
 What it does (branding, theme, UI and graphics defaults only):
   1. Rebrands the app (name, identifier, application id, project/home URL)
      through upstream's own gradle.properties / build.gradle.kts knobs.
-  2. Installs NovaLauncher's original brand art (icon mark + in-app logo) and the
-     original hero artwork (patches/art/, see make_art.py).
-  3. Generates a few ORIGINAL beats with ffmpeg for the Nova radio, and installs Nova's
-     original button click (patches/sounds/).
-  4. Installs the OFL fonts Anton (headlines) and Inter (body), each with its OFL.txt.
-  5. Re-themes upstream's Compose UI through NovaTheme.kt (dark "editorial glass"
-     palette: warm glow yellow primary, orange accent, rounded shapes, Anton/Inter),
-     wired into Theme.kt, plus dark themes.xml + splash.
+  2. Installs NovaLauncher's original brand art (icon mark, in-app logo, the grainy
+     dark-teal background and the NOVA wordmark; patches/art/, see make_art.py).
+  3. Installs Nova's original button click (patches/sounds/).
+  4. Installs the OFL fonts Space Grotesk (headlines) and Inter (body), each with its
+     OFL text.
+  5. Re-themes upstream's Compose UI through NovaTheme.kt (dark grainy teal surfaces,
+     periwinkle primary, blue-to-purple accents, Space Grotesk/Inter), wired into
+     Theme.kt, plus dark themes.xml + splash.
   6. Turns off upstream's own prompts that don't apply to this fork (update check
      against upstream's release feed, sponsor fetch/dialogs, first-run guide) via
      nova/NovaBranding.kt, and trims those buttons from the About screen.
   7. Removes the remaining user-visible upstream name from the translations.
-  8. Copies the Nova home UI (NovaModMenu.java) and its Kotlin helpers (NovaEngine.kt)
-     into the app and hooks the home into MainActivity.onCreate.
+  8. Copies the Nova home UI (NovaModMenu.java), its Java helpers (patches/java/:
+     NovaFeeds news / mod updates / saved servers, NovaMusicService on-device music)
+     and its Kotlin helpers (NovaEngine.kt) into the app, hooks the home into
+     MainActivity.onCreate, and declares the music service and its permissions
+     (READ_MEDIA_AUDIO, FOREGROUND_SERVICE_MEDIA_PLAYBACK) in the manifest.
   9. Bundles a newer Vulkan driver for Adreno: Mesa Turnip 26.2.3 ("Stable Turnip v2",
      MIT), downloaded at build time, SHA-256 pinned, shipped unmodified with its licence,
      and registered next to upstream's Turnip 24.3.4 in DriverPluginManager.initDriver.
  10. Ships the "Nova Phone" touch-control layout (patches/controls/) as upstream's
-     first-run default layout; existing users' layouts are never modified.
- 11. Adds BuildConfig.JAMENDO_CLIENT_ID (env/CI secret JAMENDO_CLIENT_ID, empty when
-     unset) for the Music tab's Creative Commons radio via Jamendo's official API.
+     first-run default layout; existing users' own layouts are never modified.
 
 It deliberately does NOT touch accounts, Microsoft sign-in, ownership checks,
 demo mode, offline accounts, anything under game/account, or upstream's account /
@@ -48,8 +49,8 @@ import io
 import json
 import os
 import re
+import glob
 import shutil
-import subprocess
 import sys
 import urllib.request
 import zipfile
@@ -83,11 +84,15 @@ NOVA_KOTLIN_SRC = os.path.join(HERE, "kotlin", "NovaEngine.kt")
 FONTS_DIR = os.path.join(HERE, "fonts")
 # (source file, licence file, res/font name, family name that must appear in the OFL text)
 FONTS = (
-    ("Anton-Regular.ttf", "Anton-OFL.txt", "nova_display.ttf", "Anton"),
+    ("SpaceGrotesk-Variable.ttf", "SpaceGrotesk-OFL.txt", "nova_display.ttf", "Space Grotesk"),
     ("Inter-Variable.ttf", "Inter-OFL.txt", "nova_body.ttf", "Inter"),
 )
 ART_DIR = os.path.join(HERE, "art")
-ART_FILES = ("ic_launcher_foreground.xml", "ic_launcher_monochrome.xml", "nova_logo.png", "nova_hero.webp")
+ART_FILES = ("ic_launcher_foreground.xml", "ic_launcher_monochrome.xml", "nova_logo.png",
+             "nova_bg.webp", "nova_wordmark.png")
+JAVA_DIR = os.path.join(HERE, "java")
+JAVA_HELPERS = ("NovaFeeds.java", "NovaMusicService.java")   # at least these; every *.java there is copied
+MANIFEST = os.path.join(SRC_MAIN, "AndroidManifest.xml")
 CLICK_SRC = os.path.join(HERE, "sounds", "nova_click.ogg")
 CONTROLS_SRC = os.path.join(HERE, "controls", "nova_phone.json")
 DRIVERS_DIR = os.path.join(HERE, "drivers")
@@ -100,15 +105,8 @@ TURNIP_ZIP_SHA256 = "426846964f9b9c3f182b9298a805e85c1f062a590f622cf4ddc9b0b5934
 TURNIP_SO_SHA256 = "c2dc3ff00a1016bfc96e1513a7b0e21b92ea79d33fc8076b34e5fa70b0af8e9e"
 TURNIP_ASSET_DIR = os.path.join(ASSETS, "nova_drivers", "turnip-26.2.3")
 
-JAMENDO_GRADLE_COMMENT = "// NovaLauncher: Jamendo radio client id (CI secret JAMENDO_CLIENT_ID; empty disables the radio)"
-JAMENDO_GRADLE_LINE = (
-    r'buildConfigField("String", "JAMENDO_CLIENT_ID", "\"" + '
-    r'getKeyFromLocal("JAMENDO_CLIENT_ID", ".jamendo_client_id.txt", "")'
-    r'.trim().replace("\\", "\\\\").replace("\"", "\\\"") + "\"")'
-)
-
-ICON_BG = "#FF0E0E10"    # adaptive icon background: Nova ink
-NOVA_BG = "#FF0E0E10"    # window / splash background
+ICON_BG = "#FF0B2A2E"    # adaptive icon background: Nova dark teal
+NOVA_BG = "#FF041013"    # window / splash background (NovaColors.Ink)
 
 BRANDING_FQN = "com.movtery.zalithlauncher.nova.NovaBranding"
 
@@ -235,14 +233,13 @@ def preflight():
               os.path.join(SRC_MAIN, "AndroidManifest.xml"),
               MAIN_ACTIVITY, LAUNCHER_SCREEN, ABOUT_SCREEN, URL_MANAGER, THEME_KT,
               DRIVER_MANAGER, CONTROL_MANAGER,
-              NOVA_JAVA_SRC, NOVA_KOTLIN_SRC, CLICK_SRC, CONTROLS_SRC,
+              NOVA_JAVA_SRC, NOVA_KOTLIN_SRC, CLICK_SRC, CONTROLS_SRC, MANIFEST,
+              *(os.path.join(JAVA_DIR, f) for f in JAVA_HELPERS),
               os.path.join(DRIVERS_DIR, "MESA-MIT.txt"), os.path.join(DRIVERS_DIR, "NOTICE.txt"),
               *(os.path.join(FONTS_DIR, f[0]) for f in FONTS), *(os.path.join(FONTS_DIR, f[1]) for f in FONTS),
               *(os.path.join(ART_DIR, f) for f in ART_FILES)):
         if not os.path.isfile(p):
             raise PatchError(f"required file missing: {p}")
-    if not shutil.which("ffmpeg"):
-        raise PatchError("ffmpeg is not installed (needed to generate the original beats)")
     info("preflight OK: ZalithLauncher2 layout detected")
 
 
@@ -267,19 +264,7 @@ def patch_branding():
              rf'\1applicationId = "{APPLICATION_ID}"',
              done_marker=f'applicationId = "{APPLICATION_ID}"', desc="applicationId")
 
-    # Jamendo client id for the Music tab radio, read the same way upstream reads
-    # OAUTH_CLIENT_ID (env var, then a local file). Empty = radio off. Escaped so any
-    # value stays a valid Java string literal.
-    require(gradle, ("buildConfig = true", "fun getKeyFromLocal(envKey: String, fileName: String? = null, default: String? = null): String"),
-            what="build.gradle.kts changed")
-    sub_once(gradle,
-             r'^([ \t]*)(manifestPlaceholders\["launcher_name"\] = launcherAPPName\n)',
-             lambda m: m.group(1) + m.group(2) + m.group(1) + JAMENDO_GRADLE_COMMENT + "\n"
-                       + m.group(1) + JAMENDO_GRADLE_LINE + "\n",
-             done_marker='"JAMENDO_CLIENT_ID"', desc="BuildConfig.JAMENDO_CLIENT_ID")
-
-    manifest = os.path.join(SRC_MAIN, "AndroidManifest.xml")
-    if 'android:label="${launcher_name}"' not in read(manifest):
+    if 'android:label="${launcher_name}"' not in read(MANIFEST):
         raise PatchError("AndroidManifest.xml no longer uses ${launcher_name} for the app label")
     info("manifest label comes from launcher_app_name (no manifest edit needed)")
 
@@ -291,7 +276,7 @@ def patch_branding():
 
 
 # ---------------------------------------------------------------------------
-# 2. Original brand art: launcher icon mark, in-app logo, hero artwork
+# 2. Original brand art: launcher icon mark, in-app logo, background, wordmark
 # ---------------------------------------------------------------------------
 def patch_icon():
     drawable = os.path.join(RES, "drawable")
@@ -312,12 +297,21 @@ def patch_icon():
     copy_file(os.path.join(ART_DIR, "ic_launcher_monochrome.xml"),
               os.path.join(drawable, "ic_launcher_monochrome.xml"))
     copy_file(os.path.join(ART_DIR, "nova_logo.png"), os.path.join(drawable, "img_launcher.png"))
-    with open(os.path.join(ART_DIR, "nova_hero.webp"), "rb") as fp:
+    with open(os.path.join(ART_DIR, "nova_bg.webp"), "rb") as fp:
         head = fp.read(12)
     if head[:4] != b"RIFF" or head[8:12] != b"WEBP":
-        raise PatchError("patches/art/nova_hero.webp is not a WebP file")
-    copy_file(os.path.join(ART_DIR, "nova_hero.webp"), os.path.join(ASSETS, "nova_art", "nova_hero.webp"))
-    info("installed Nova icon mark, logo and hero art (assets/nova_art/nova_hero.webp)")
+        raise PatchError("patches/art/nova_bg.webp is not a WebP file")
+    with open(os.path.join(ART_DIR, "nova_wordmark.png"), "rb") as fp:
+        if fp.read(8) != b"\x89PNG\r\n\x1a\n":
+            raise PatchError("patches/art/nova_wordmark.png is not a PNG file")
+    art_out = os.path.join(ASSETS, "nova_art")
+    copy_file(os.path.join(ART_DIR, "nova_bg.webp"), os.path.join(art_out, "nova_bg.webp"))
+    copy_file(os.path.join(ART_DIR, "nova_wordmark.png"), os.path.join(art_out, "nova_wordmark.png"))
+    stale = os.path.join(art_out, "nova_hero.webp")   # build #18's hero art
+    if os.path.isfile(stale):
+        os.remove(stale)
+        CHANGED.append(stale)
+    info("installed Nova icon mark, logo, background and wordmark (assets/nova_art/)")
 
     # The background colour lives in one of the values/*.xml files.
     values_dir = os.path.join(RES, "values")
@@ -332,75 +326,26 @@ def patch_icon():
 
 
 # ---------------------------------------------------------------------------
-# 3. Original beats, generated with ffmpeg (no downloaded music)
+# 3. Nova's original button click
 # ---------------------------------------------------------------------------
-# (file, title, bpm, root Hz, 4-step chord offsets in semitones)
-BEATS = [
-    ("nova_drift.mp3",      "Nova Drift",       150, 55.00, (0, 3, 5, 7)),
-    ("midnight_circuit.mp3", "Midnight Circuit", 140, 49.00, (0, -2, 3, 5)),
-    ("neon_pulse.mp3",      "Neon Pulse",       165, 58.27, (0, 5, 3, -2)),
-]
-BEAT_SECONDS = 32
-
-
-def beat_expr(bpm, root, steps):
-    T = 60.0 / bpm            # one beat
-    bar = 4 * T
-    # chord step changes every beat: semitone offset k -> 2^(k/12)
-    k = (f"if(lt(mod(t,{bar:.5f}),{T:.5f}),{steps[0]},"
-         f"if(lt(mod(t,{bar:.5f}),{2*T:.5f}),{steps[1]},"
-         f"if(lt(mod(t,{bar:.5f}),{3*T:.5f}),{steps[2]},{steps[3]})))")
-    ph = f"mod(t,{T:.5f})"          # time since last beat
-    e8 = f"mod(t,{T/2:.5f})"        # time since last eighth
-    kick = f"0.55*sin(2*PI*48*t+7*exp(-{ph}*28))*exp(-{ph}*7)"
-    bass = f"0.30*tanh(2.5*sin(2*PI*{root}*pow(2,({k})/12)*t))*exp(-{ph}*1.6)"
-    bell_f = f"{root*8:.3f}*pow(2,({k})/12)"
-    bell = (f"0.13*(sgn(sin(2*PI*{bell_f}*t))+0.6*sgn(sin(2*PI*{bell_f}*1.48*t)))"
-            f"*exp(-{e8}*14)")
-    hat = f"0.07*(2*random(0)-1)*exp(-{e8}*70)"
-    return f"{kick}+{bass}+{bell}+{hat}"
-
-
-def patch_music():
-    out_dir = os.path.join(ASSETS, "nova_music")
+def patch_sounds():
     if not os.path.isdir(ASSETS):
         raise PatchError(f"assets dir not found: {ASSETS}")
-    os.makedirs(out_dir, exist_ok=True)
-    for fname, title, bpm, root, steps in BEATS:
-        out = os.path.join(out_dir, fname)
-        if os.path.isfile(out) and os.path.getsize(out) > 50_000:
-            info(f"beat exists: {fname}")
-            continue
-        expr = beat_expr(bpm, root, steps)
-        cmd = [
-            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-            "-f", "lavfi",
-            "-i", f"aevalsrc='{expr}':s=44100:d={BEAT_SECONDS}",
-            "-af", "highpass=f=30,lowpass=f=9000,acompressor=threshold=0.25:ratio=3,"
-                   "afade=t=in:d=0.3,afade=t=out:st=%d:d=1.5,alimiter=limit=0.9" % (BEAT_SECONDS - 2),
-            "-ac", "2", "-codec:a", "libmp3lame", "-b:a", "128k",
-            "-metadata", f"title={title}", "-metadata", "artist=NovaLauncher (original)",
-            out,
-        ]
-        res = subprocess.run(cmd, capture_output=True, text=True)
-        if res.returncode != 0 or not os.path.isfile(out) or os.path.getsize(out) < 50_000:
-            raise PatchError(f"ffmpeg failed to generate {fname}:\n{res.stderr}")
-        info(f"generated original beat {fname} ({os.path.getsize(out)} bytes)")
-
-    # Track list for the dashboard (title per file). Simple TSV, read at runtime.
-    write(os.path.join(out_dir, "tracks.tsv"),
-          "".join(f"{f}\t{title}\t{bpm} BPM\n" for f, title, bpm, _, _ in BEATS))
-
     # Nova's original button click (fallback when the game's own click isn't downloaded).
     with open(CLICK_SRC, "rb") as fp:
         if fp.read(4) != b"OggS":
             raise PatchError(f"{CLICK_SRC} is not an Ogg file; regenerate it with patches/sounds/make_click.py")
     if copy_file(CLICK_SRC, os.path.join(ASSETS, "nova_sounds", "nova_click.ogg")):
         info("installed Nova's original click -> assets/nova_sounds/nova_click.ogg")
+    # Earlier builds generated radio beats here; never ship them again.
+    old = os.path.join(ASSETS, "nova_music")
+    if os.path.isdir(old):
+        shutil.rmtree(old)
+        CHANGED.append(old)
 
 
 # ---------------------------------------------------------------------------
-# 4. Fonts (SIL OFL 1.1): Anton for headlines, Inter for body text
+# 4. Fonts (SIL OFL 1.1): Space Grotesk for headlines, Inter for body text
 # ---------------------------------------------------------------------------
 def patch_fonts():
     if not os.path.isdir(RES) or not os.path.isdir(ASSETS):
@@ -417,17 +362,18 @@ def patch_fonts():
         copy_file(os.path.join(FONTS_DIR, ttf), os.path.join(ASSETS, "nova_fonts", ttf))
         # The OFL requires the licence to travel with the font.
         copy_file(os.path.join(FONTS_DIR, ofl), os.path.join(ASSETS, "nova_fonts", ofl))
-    # Earlier builds shipped Press Start 2P; drop it if an old tree still has it.
+    # Earlier builds shipped Press Start 2P and Anton; drop them if an old tree still has them.
     for stale in (os.path.join(RES, "font", "nova_pixel.ttf"), os.path.join(ASSETS, "nova_fonts", "nova_pixel.ttf"),
-                  os.path.join(ASSETS, "nova_fonts", "OFL.txt")):
+                  os.path.join(ASSETS, "nova_fonts", "OFL.txt"), os.path.join(ASSETS, "nova_fonts", "Anton-Regular.ttf"),
+                  os.path.join(ASSETS, "nova_fonts", "Anton-OFL.txt")):
         if os.path.isfile(stale):
             os.remove(stale)
             CHANGED.append(stale)
-    info("installed Anton + Inter (res/font/nova_display.ttf, nova_body.ttf; assets/nova_fonts/ with OFL texts)")
+    info("installed Space Grotesk + Inter (res/font/nova_display.ttf, nova_body.ttf; assets/nova_fonts/ with OFL texts)")
 
 
 # ---------------------------------------------------------------------------
-# 5. Compose theme: dark "editorial glass" scheme, Anton/Inter, rounded shapes
+# 5. Compose theme: dark grainy teal scheme, Space Grotesk/Inter
 # ---------------------------------------------------------------------------
 NOVA_THEME_SRC = os.path.join(HERE, "kotlin", "NovaTheme.kt")
 
@@ -634,7 +580,9 @@ def check_upstream_apis():
     required = {
         ("viewmodel", "EventViewModel.kt"):
             ["class EventViewModel", "fun sendEvent(event: Event)", "sealed interface Launch : Event",
-             "data class Game(val version: Version?) : Launch"],
+             "data class Game(val version: Version?) : Launch",
+             # Quick-join a saved server: upstream's own event (adds --quickPlayMultiplayer).
+             "data class PlayServer(val version: Version, val address: String): Launch"],
         ("viewmodel", "ScreenBackStackViewModel.kt"):
             ["class ScreenBackStackViewModel", "val mainScreen = NestedNavKey.Main()",
              "val settingsScreen = NestedNavKey.Settings()",
@@ -711,6 +659,11 @@ def check_upstream_apis():
             ["object RendererSettings", 'val renderer = stringSetting("renderer"',
              'val resolutionRatio = intSetting("resolutionRatio", 100',
              'val resolutionRule = enumSetting("resolutionRule", ResolutionRule.PERCENTAGE)'],
+        # Tap-to-click in menus: upstream's own mouse mode setting (Settings -> Controls).
+        ("setting", "ControlSettings.kt"):
+            ["object ControlSettings", 'val mouseControlMode = enumSetting("mouseControlMode", MouseControlMode.SLIDE)'],
+        ("setting", "enums", "MouseControlMode.kt"):
+            ["enum class MouseControlMode", "SLIDE(", "CLICK("],
         ("setting", "enums", "ResolutionRule.kt"):
             ["enum class ResolutionRule", "PERCENTAGE("],
         ("setting", "unit", "AbstractSettingUnit.kt"):
@@ -723,11 +676,11 @@ def check_upstream_apis():
             ["fun getMaxMemoryForSettings(context: Context): Int"],
     }
     required_perf = {
-        # Performance presets, vendor defaults and the bundled Turnip (NovaModMenu + NovaEngine.kt).
+        # Resolution presets, the bundled Turnip, and the one-time reset of build #18's engine
+        # values (NovaModMenu Perf.migrateV2 resets sustainedPerformance / jvmArgs / vulkanDriver).
         ("setting", "RendererSettings.kt"):
             ['val vulkanDriver = stringSetting("vulkanDriver", "default turnip")',
-             'val sustainedPerformance = boolSetting("sustainedPerformance"',
-             'val requestMaxRefreshRate = boolSetting("requestMaxRefreshRate"'],
+             'val sustainedPerformance = boolSetting("sustainedPerformance"'],
         ("setting", "GameSettings.kt"):
             ['val jvmArgs = stringSetting("jvmArgs", "")'],
         ("game", "plugin", "driver", "DriverPluginManager.kt"):
@@ -786,6 +739,17 @@ def patch_dashboard():
         raise PatchError("NovaEngine.kt must declare package com.movtery.zalithlauncher.nova")
     write(os.path.join(NOVA_PKG_DIR, "NovaEngine.kt"), engine)
     info(f"installed Nova engine helpers -> {NOVA_PKG_DIR}/NovaEngine.kt")
+    helpers = sorted(glob.glob(os.path.join(JAVA_DIR, "*.java")))
+    names = {os.path.basename(h) for h in helpers}
+    for need in JAVA_HELPERS:
+        if need not in names:
+            raise PatchError(f"patches/java/{need} missing")
+    for h in helpers:
+        src = read(h)
+        if not re.search(r"^package com\.movtery\.zalithlauncher\.nova;", src, re.M):
+            raise PatchError(f"{h} must declare package com.movtery.zalithlauncher.nova")
+        write(os.path.join(NOVA_PKG_DIR, os.path.basename(h)), src)
+    info(f"installed Nova Java helpers -> {NOVA_PKG_DIR}/ ({', '.join(sorted(names))})")
 
     # Insert right after super.onCreate(...) inside MainActivity.onCreate.
     sub_once(
@@ -796,6 +760,47 @@ def patch_dashboard():
         desc="MainActivity.onCreate hook",
     )
     check_upstream_apis()
+
+
+# ---------------------------------------------------------------------------
+# 9b. Manifest: on-device music (NovaMusicService)
+# ---------------------------------------------------------------------------
+MUSIC_SERVICE = "com.movtery.zalithlauncher.nova.NovaMusicService"
+MANIFEST_PERMS_ANCHOR = '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n'
+MANIFEST_PERMS = (
+    "    <!-- NovaLauncher: Music tab plays the songs already on the phone (MediaStore) in a\n"
+    "         media foreground service. READ_EXTERNAL_STORAGE (Android 12 and older) is\n"
+    "         already declared by upstream. -->\n"
+    '    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />\n'
+    '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />\n'
+)
+MANIFEST_SERVICE = (
+    "        <!-- NovaLauncher: on-device music player (MediaSession + media notification) -->\n"
+    "        <service\n"
+    f'            android:name="{MUSIC_SERVICE}"\n'
+    '            android:exported="false"\n'
+    '            android:foregroundServiceType="mediaPlayback" />\n\n'
+)
+
+
+def patch_manifest():
+    text = require(MANIFEST, (MANIFEST_PERMS_ANCHOR,
+                              '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />',
+                              "    </application>\n"),
+                   what="AndroidManifest.xml changed")
+    for perm in ("READ_MEDIA_AUDIO", "FOREGROUND_SERVICE_MEDIA_PLAYBACK"):
+        if text.count(f'android.permission.{perm}"') > (1 if MUSIC_SERVICE in text else 0):
+            raise PatchError(f"AndroidManifest.xml already declares {perm} upstream; update the patcher")
+    replace_literal(MANIFEST, MANIFEST_PERMS_ANCHOR, MANIFEST_PERMS_ANCHOR + MANIFEST_PERMS,
+                    "manifest: READ_MEDIA_AUDIO + FOREGROUND_SERVICE_MEDIA_PLAYBACK")
+    text = read(MANIFEST)
+    if MUSIC_SERVICE not in text:
+        if text.count("    </application>\n") != 1:
+            raise PatchError("AndroidManifest.xml: expected exactly one </application>")
+        write(MANIFEST, text.replace("    </application>\n", MANIFEST_SERVICE + "    </application>\n", 1))
+        info("patched: manifest NovaMusicService (foregroundServiceType=mediaPlayback)")
+    else:
+        info("already applied: manifest NovaMusicService")
 
 
 # ---------------------------------------------------------------------------
@@ -926,13 +931,14 @@ def main():
         preflight()
         patch_branding()
         patch_icon()
-        patch_music()
+        patch_sounds()
         patch_fonts()
         patch_theme()
         patch_prompts()
         patch_about()
         patch_strings()
         patch_dashboard()
+        patch_manifest()
         patch_drivers()
         patch_controls()
         guard_untouched()
