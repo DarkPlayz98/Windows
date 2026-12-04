@@ -12,7 +12,6 @@ Settings → Secrets and variables → Actions → New repository secret:
 |---|---|---|
 | `OAUTH_CLIENT_ID` | Yes, for Microsoft sign-in | Client ID of **your own** Azure (Entra ID) app registration, set up for the device-code flow (public client). New apps must also be approved for the Minecraft Services API through Mojang's form. Without it the APK still builds, but sign-in fails. |
 | `CURSEFORGE_API_KEY` | Optional | Your key from the CurseForge for Studios console. Without it, CurseForge search is unavailable; Modrinth still works. |
-| `JAMENDO_CLIENT_ID` | Optional | Client ID of your own app at [devportal.jamendo.com](https://devportal.jamendo.com) (free). It powers the Music tab's Creative Commons radio. Without it the tab shows "Radio needs a Jamendo client ID"; the Nova beats and your own files still play. |
 
 There is no fallback client ID. The old value `00000000402b5328` is not
 upstream's ID: upstream ships no ID at all. That value belongs to Microsoft's
@@ -32,8 +31,8 @@ The CurseForge key that was hardcoded in the old workflow has been removed.
   checks and demo behaviour run unchanged. (Owners of *Java & Bedrock Edition
   for PC* already own Java Edition, so normal sign-in works for them.)
 - **yt-dlp and the copyrighted tracks:** no more SoundCloud/YouTube downloads,
-  archive.org stream URLs or YouTube embeds. The player now uses only original
-  beats generated with ffmpeg at build time, plus files the user picks.
+  archive.org stream URLs or YouTube embeds. The Music tab now plays only the songs
+  already on the phone (see the device-test fixes below).
 - **Bundled Mojang client jars:** step 4 (pre-downloading `rd-132211` / `1.0`
   into the APK) is removed. Players download versions through the launcher as usual.
 - **Dead PojavLauncher patches:** upstream is now a Kotlin/Compose app in
@@ -55,7 +54,7 @@ The CurseForge key that was hardcoded in the old workflow has been removed.
   - The adaptive icon is now the Nova orb (vector) on a dark background.
 - **Fail-loud patching:** each regex patch must match exactly once. Otherwise
   the script prints the pattern and file and exits with status 1. A preflight
-  step checks the repo layout and that ffmpeg is installed. The script also
+  step checks the repo layout and every file the patcher installs. The script also
   checks that every upstream API the dashboard calls is still there. Running it
   again on a patched tree changes nothing.
 - **Workflow:**
@@ -71,7 +70,66 @@ The CurseForge key that was hardcoded in the old workflow has been removed.
 - **NovaModMenu.java** is rewritten in package `com.movtery.zalithlauncher.nova`
   and hooked into `MainActivity.onCreate`.
 
-## Rework: drivers, performance presets, shader kit, new UI, Nova Phone controls (current)
+## Device-test fixes (after build #18) — current
+
+Build #18 was tried on a vivo V2502 (Adreno 810). Taps in inventories didn't register, the game
+stuttered, the look and logo didn't land, and the radio wasn't wanted. Same upstream
+engine (ZalithLauncher2 tag `2.9`, `96d726a`); no account, sign-in, ownership, demo or offline
+logic is touched.
+
+- **Inventory taps:** menus now use upstream's own "click" mouse mode (`ControlSettings.mouseControlMode
+  = CLICK`): a tap on a slot moves the cursor there and clicks, press-and-drag drags items. Switched
+  once per install while it is still upstream's default (SLIDE); Settings → Controls has a
+  **Tap to click in menus** switch either way.
+- **Stutter:** Adreno 810 is now a mid-tier GPU. Battery / Balanced / Shaders presets change the
+  resolution scale only (Shaders also raises RAM). Removed: sustained-performance mode (it caps
+  CPU/GPU clocks), the G1 GC flags, the big MobileGlues shader cache and the automatic switch to
+  Turnip 26.2.3 (still offered on Adreno, no longer chosen for you). A one-time reset puts back
+  upstream's defaults for any of those values that still hold what build #18 wrote.
+- **Radio removed.** No Jamendo, no generated beats, no ffmpeg in CI, no `JAMENDO_CLIENT_ID`
+  secret (delete it from the repo secrets if you added it). Nothing streams music.
+- **Music tab = the songs on your phone.** `NovaMusicService` lists audio through MediaStore and
+  plays it with MediaPlayer in a media foreground service (MediaSession + media notification), so
+  songs keep playing while Minecraft runs; pause / skip from the notification. The manifest gains
+  `READ_MEDIA_AUDIO` (asked for only when the Music tab is opened; Android 12 and older use the
+  `READ_EXTERNAL_STORAGE` upstream already declares), `FOREGROUND_SERVICE_MEDIA_PLAYBACK` and the
+  service with `foregroundServiceType="mediaPlayback"`.
+- **New home:** Saved **Servers** of the selected version with one-tap **Join** (upstream's own
+  `Launch.PlayServer` event, i.e. quick play), **What's new** from Mojang's public launcher feeds
+  (`launchercontent.mojang.com/v2/news.json` and `javaPatchNotes.json`), and **Mod updates** for
+  Sodium / Iris via Modrinth's version-file lookup. On landscape phones the home shows two servers
+  and two news rows so Servers stays on screen.
+- **New look:** grainy dark-teal background art (`patches/art/nova_bg.webp`), a heavy melted
+  **NOVA** wordmark (`nova_wordmark.png`), new icon (background `#FF0B2A2E`), white type with one
+  blue→purple gradient headline line, navy / white rectangular ↗ buttons, frosted teal cards.
+  Headlines use **Space Grotesk** (SIL OFL 1.1, `patches/fonts/SpaceGrotesk-OFL.txt`), body text
+  stays Inter. Anton and the old hero art are removed. All art is original (`make_art.py`).
+- **Nova Phone controls v2** (`make_layout.py`, layout version 2):
+  - the top row (ESC, CHAT, VIEW, LIST, F3, keyboard, HUD) sits below the status bar / camera,
+    right-aligned, so the left of the screen stays clear for the F3 debug text; nothing sits in a
+    side cutout;
+  - HUD now also hides the top row (read F3 or take a clean screenshot);
+  - HIT is moved up and left, with a clear gap from INV and JUMP; every thumb button keeps at
+    least ~31 dp from its neighbours;
+  - checked for overlap, status bar, side cutout, F3 area and spacing at 20:9 and 2.4:1 (overlap
+    also at 16:9);
+  - an existing install's Nova Phone file is replaced only if it is byte-for-byte build #18's
+    (SHA-256 `33988fb7…1ed71e8`); edited copies and every other layout are left alone.
+- **One-tap Iris installs the Sodium that Iris requires.** The installer follows the exact
+  `version_id` in the chosen Iris version's Modrinth dependencies instead of taking the newest
+  Sodium (for Minecraft 26.3, Iris 1.11.7 requires Sodium 0.9.2, while the newest is 0.9.3). Any
+  other Sodium build already in `mods/` is renamed to `.disabled`, not deleted. With Iris installed,
+  the home no longer suggests a Sodium update past that version. Still nothing is bundled.
+- **Patcher:** installs `patches/java/*.java`, the new art and fonts, patches the manifest, and
+  checks the new upstream APIs (`mouseControlMode`, `Launch.PlayServer`); the refresh-rate check
+  is gone. The sustained-performance check stays only because the one-time reset uses it.
+- **Verified locally:** patcher exits 0 on a clean tag-`2.9` tree (51 files) and a second run
+  changes nothing; `javac -Werror` (NovaModMenu, NovaFeeds, NovaMusicService); `kotlinc -Werror`
+  (NovaEngine.kt, NovaTheme.kt); the layout checks; no Jamendo / radio / beat-generation code in
+  the patched tree; home and Music previews rendered at 873x393 and 914x411 dp (white text ≥ 4.5:1,
+  headlines ≥ 3:1). **Not verified:** a device run.
+
+## Rework: drivers, performance presets, shader kit, new UI, Nova Phone controls (build #18; partly superseded above)
 
 Built on the same upstream engine (ZalithLauncher2 tag `2.9`, commit `96d726a`). No account,
 sign-in, ownership, demo or offline logic is changed; upstream's sign-in screens only pick up the theme.
@@ -82,7 +140,7 @@ sign-in, ownership, demo or offline logic is changed; upstream's sign-in screens
   - **Dialogs:** only one Nova dialog is open at a time; opening a new one dismisses the old one,
     a dismissed dialog clears itself, and any open dialog is dismissed when the activity is destroyed
     (no leaked windows).
-  - **Keyboard rebuild:** when the soft keyboard opens (radio search), the height shrinks at the same
+  - **Keyboard rebuild:** when the soft keyboard opens, the height shrinks at the same
     width. The layout no longer rebuilds for that, so the text field keeps focus while typing.
   - **Listener release:** on dispose, the music, shader-kit and performance listeners, the lifecycle
     callbacks, the back callback, the saved-state provider and the hero bitmap are all released.
@@ -138,7 +196,7 @@ sign-in, ownership, demo or offline logic is changed; upstream's sign-in screens
   compile with `kotlinc -Werror` (`tools/kotlin-check/check.sh`); the control layout passes its
   schema and no-overlap checks at 16:9, 20:9 and 2.4:1. **Not verified:** running on a device.
 
-## Zalith 2.9 base, 26.3 renderer hints, button sounds, Jamendo radio
+## Zalith 2.9 base, 26.3 renderer hints, button sounds
 
 - **Upstream base: ZalithLauncher2 release tag `2.9`** (2026-11-29, commit
   `96d726a05d38dfb4d9e3e2811a6d203510c48482`). The workflow builds tag `2.9` by default and
@@ -166,20 +224,6 @@ sign-in, ownership, demo or offline logic is changed; upstream's sign-in screens
     launcher resumes, at most once a minute.
   - Settings → SOUND → **Button sounds** (default on), stored in the `nova_launcher_prefs`
     SharedPreferences as `button_sounds`.
-- **Jamendo radio (Music tab).** It streams Creative Commons music through Jamendo's
-  official API v3.0 (`/v3.0/tracks`, `audioformat=mp32`, `include=licenses`) with MediaPlayer.
-  - Genre chips CHILL, ELECTRONIC, LOFI, ROCK and AMBIENT (Jamendo tags `chillout`,
-    `electronic`, `lofi`, `rock` and `ambient`), plus a search box.
-  - Each track shows its artist and its CC licence (for example "CC BY-NC-SA 3.0"), with a
-    LICENCE button that opens the licence. The home now-playing band shows
-    "artist · licence · Jamendo".
-  - The client ID comes from `BuildConfig.JAMENDO_CLIENT_ID`. The patcher adds that field to
-    upstream's `defaultConfig`, reading it the way upstream reads `OAUTH_CLIENT_ID`: the env
-    var `JAMENDO_CLIENT_ID`, then `.jamendo_client_id.txt`. The value is escaped, and it is
-    empty when unset. CI passes the `JAMENDO_CLIENT_ID` secret and unsets it when empty.
-    With no ID the radio shows "Radio needs a Jamendo client ID"; local beats and user
-    files work as before.
-  - Nothing is scraped or ripped from YouTube, Spotify or any other service.
 - **Sign-in and accounts are untouched.** No sign-in, account, ownership, demo or
   offline-account logic is changed, and neither is upstream's account screen behaviour.
   Those screens only pick up the global Nova theme. The patcher's guard now also refuses
@@ -194,7 +238,7 @@ sign-in, ownership, demo or offline logic is changed; upstream's sign-in screens
     darker bottom edge, purple `#7B4DFF` / `#2A1A4A` bands, square corners everywhere,
     and the OFL **Press Start 2P** pixel font for headings, tabs and buttons.
   - Tabs: HOME, VERSIONS, ACCOUNTS, MODS, MUSIC, SETTINGS. Home has the hero
-    (PLAY + version picker + status), the Nova radio band and three stat tiles.
+    (PLAY + version picker + status), a music band and three stat tiles.
   - Original voxel art drawn in code (grass/dirt/amethyst/stone palettes, no game
     textures). The hero scene is sized to fit its box, so nothing is clipped.
   - Play still sends upstream's own `Launch.Game` event; accounts are only listed,
@@ -266,8 +310,6 @@ sign-in, ownership, demo or offline logic is changed; upstream's sign-in screens
   - Negative test: renaming `getMaxMCVersion` in upstream's `RendererInterface.kt` makes it exit 1.
   - `tools/java-check/check.sh` compiles `NovaModMenu.java` with `javac -Werror`
     (stubs added: `BuildConfig`, `GamePathHomeKt`, `VersionCompareKt`, renderer min/max).
-  - The Kotlin `buildConfigField(...)` expression was compiled with kotlinc 2.2.0 and
-    produces a valid Java string literal, including for values with quotes or backslashes.
   - Upstream's `GameVersionNumber` (compiled standalone with 2.9's `versions.txt`) ranks
     `26.3` above `26.3-snapshot-3`, so the 26.3 hint matches the launch-time check.
   - `make_click.py` output is byte-identical across runs (Ogg Vorbis, mono, 75 ms).
@@ -284,7 +326,6 @@ sign-in, ownership, demo or offline logic is changed; upstream's sign-in screens
     a stub `R`. The edits to Theme.kt, MainActivity.kt, LauncherScreen.kt and
     AboutInfoScreen.kt were reviewed by hand but not compiled (needs the full Gradle build).
 - Earlier pass:
-  - Generated XML resources parse correctly, and the generated MP3s are about
-    32 s at 128 kbps.
+  - Generated XML resources parse correctly.
 - **Not verified:** a full Gradle/APK build and running the app on a device.
   Run the workflow to confirm.
