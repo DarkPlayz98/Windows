@@ -3,7 +3,7 @@
 Generates NovaLauncher's phone control layout (nova_phone.json) in ZalithLauncher2's
 LayerController format (editorVersion 12), and checks it the way upstream's
 data classes do (ranges, required keys, unique ids, layer references), plus a
-no-overlap check at three phone aspect ratios.
+no-overlap / safe-area / spacing checks at 20:9 and 2.4:1 (overlap also at 16:9).
 
 Design (all original; labels are plain text / standard Unicode arrows, no game art):
   - Frosted look: dark translucent fill, thin light border, fully rounded pills/circles.
@@ -13,8 +13,12 @@ Design (all original; labels are plain text / standard Unicode arrows, no game a
   - Right thumb: JUMP (largest, bottom-right corner), SNEAK (toggle) next to it, HIT and
     USE above (both "penetrable", so a held attack/use still lets the finger turn the
     camera), INV within thumb reach, plus DROP and SWAP.
-  - Top-left: small system pills (ESC, CHAT, VIEW = F5, LIST = Tab, F3, keyboard).
-  - Top-right: HUD toggles the in-game layers off/on (e.g. for screenshots).
+  - Top row, right-aligned and below the status bar / camera cutout: small system pills
+    (ESC, CHAT, VIEW = F5, LIST = Tab, F3, keyboard) and, right-most, HUD, which toggles the
+    other layers off/on (e.g. to read F3 or take a screenshot). The left of the top edge
+    stays clear for Minecraft's F3 debug text.
+  - Nothing sits in a landscape side cutout (SIDE_SAFE), and thumb buttons keep a clear
+    gap (MIN_GAP) from each other; HIT is set well apart from INV and JUMP.
 Every key fires on touch-down through upstream's own input path.
 
 Run:  python3 make_layout.py  -> writes nova_phone.json next to this script.
@@ -32,15 +36,15 @@ def argb(a, r, g, b):
 
 
 # Palette (matches the launcher UI)
-FROST = argb(0x66, 0x12, 0x12, 0x14)        # dark translucent fill
+FROST = argb(0x66, 0x07, 0x1A, 0x1E)        # dark translucent fill
 FROST_PRESSED = argb(0xD9, 0xF7, 0xF7, 0xF5)  # near-white when held
 WHITE = argb(0xFF, 0xFF, 0xFF, 0xFF)
-INK = argb(0xFF, 0x0E, 0x0E, 0x10)
+INK = argb(0xFF, 0x07, 0x14, 0x1A)
 EDGE = argb(0x40, 0xFF, 0xFF, 0xFF)          # thin light border
-GLOW = argb(0xFF, 0xF4, 0xEE, 0x7A)          # warm yellow accent
-GLOW_SOFT = argb(0x59, 0xF4, 0xEE, 0x7A)
-ORANGE = argb(0xFF, 0xFF, 0x6A, 0x1A)
-SYS_FILL = argb(0x47, 0x12, 0x12, 0x14)
+GLOW = argb(0xFF, 0xB4, 0xC8, 0xFF)          # periwinkle accent (launcher primary)
+GLOW_SOFT = argb(0x59, 0xB4, 0xC8, 0xFF)
+ORANGE = argb(0xFF, 0xA6, 0x6B, 0xFF)        # purple: joystick locked (sprint)
+SYS_FILL = argb(0x47, 0x07, 0x1A, 0x1E)
 
 
 def shape(r):
@@ -81,7 +85,7 @@ JOYSTICK_STYLES = [{
 }]
 _stick = {
     "alpha": 1.0,
-    "backgroundColor": argb(0x52, 0x12, 0x12, 0x14),
+    "backgroundColor": argb(0x52, 0x07, 0x1A, 0x1E),
     "joystickColor": argb(0xD9, 0xF7, 0xF7, 0xF5),
     "joystickCanLockColor": GLOW,
     "joystickLockedColor": ORANGE,
@@ -152,10 +156,21 @@ def button(uuid, label, pos, w, h, style_id, events, *, zh=None, penetrable=Fals
 L_SYS, L_HUD, L_ACT, L_MOVE = "n0va1ay3r5y5", "n0va1ay3rhud", "n0va1ay3rac7", "n0va1ay3rm0v"
 
 
+# Safe areas (fractions of screen height, measured on a 20:9 phone ~393 dp tall in landscape):
+#  - TOP_SAFE: the status bar / notification shade strip and a top punch-hole camera (~32 dp);
+#    the top row starts below it.
+#  - SIDE_SAFE: a punch-hole / notch on a short edge in landscape (~24 dp); nothing sits in it.
+#  - F3_CLEAR: the left part of the screen kept free at the top, where Minecraft's F3 debug
+#    text is drawn, so the top row starts on the right half.
+TOP_SAFE = 0.10
+SIDE_SAFE = 0.065
+F3_CLEAR = 0.45      # fraction of screen WIDTH left empty at the top (checked at every aspect)
+MIN_GAP = 0.08       # minimum clear gap between thumb buttons (fraction of height, ~31 dp)
+
+
 def build(aspect=REF_ASPECT):
-    m = 0.035          # screen-edge margin (fraction of height)
-    sys_w, sys_h, sys_gap = 0.12, 0.085, 0.05
-    sys_buttons = []
+    m = 0.035          # bottom margin (fraction of height)
+    sys_w, sys_h, sys_gap = 0.12, 0.085, 0.045
     sys_defs = [
         ("n0va0b7n0001", "ESC", [key("GLFW_KEY_ESCAPE")], None),
         ("n0va0b7n0002", "CHAT", [key("GLFW_KEY_T")], "聊天"),
@@ -164,37 +179,54 @@ def build(aspect=REF_ASPECT):
         ("n0va0b7n0005", "F3", [key("GLFW_KEY_F3")], None),
         ("n0va0b7n0006", "\u2328\ufe0e", [launcher("launcher.event.switch_ime")], None),
     ]
+    # Top row, right-aligned below the status bar: [ESC CHAT VIEW LIST F3 KBD]  [HUD]
+    # (HUD is the right-most pill; the left of the screen stays clear for the F3 text.)
+    hud_right = SIDE_SAFE
+    sys_buttons = []
+    n = len(sys_defs)
     for i, (uid, label, ev, zh) in enumerate(sys_defs):
-        pos = anchored(left=m + i * (sys_w + sys_gap), top=m * 0.6, w=sys_w, h=sys_h, aspect=aspect)
+        right = hud_right + (sys_w + sys_gap * 1.6) + (n - 1 - i) * (sys_w + sys_gap)
+        pos = anchored(right=right, top=TOP_SAFE, w=sys_w, h=sys_h, aspect=aspect)
         sys_buttons.append(button(uid, label, pos, sys_w, sys_h, S_SYS, ev, zh=zh))
 
-    hud = button("n0va0b7n0010", "HUD", anchored(right=m, top=m * 0.6, w=sys_w, h=sys_h, aspect=aspect),
-                 sys_w, sys_h, S_SYS, [{"type": "switch_layer", "key": L_ACT}, {"type": "switch_layer", "key": L_MOVE}])
+    # HUD hides/shows the action, move and system layers (e.g. to read F3 or take a screenshot);
+    # the HUD pill itself stays on its own layer.
+    hud = button("n0va0b7n0010", "HUD", anchored(right=hud_right, top=TOP_SAFE, w=sys_w, h=sys_h, aspect=aspect),
+                 sys_w, sys_h, S_SYS, [{"type": "switch_layer", "key": L_ACT}, {"type": "switch_layer", "key": L_MOVE},
+                                       {"type": "switch_layer", "key": L_SYS}])
 
-    # Right thumb cluster (circles). JUMP is the anchor in the corner.
+    # Right thumb cluster (circles), laid out in (right, bottom) offsets. JUMP anchors the corner;
+    # HIT sits up and to the left of JUMP with a wide gap, INV is above JUMP at the right edge,
+    # so HIT never shares an edge with either.
     jump_d, sneak_d, hit_d, use_d, inv_d, small_d = 0.215, 0.165, 0.175, 0.165, 0.15, 0.12
-    jump_r, jump_b = m * 1.3, m * 1.6
+    r0 = SIDE_SAFE
+    jump = (r0, 0.06)
+    sneak = (r0 + jump_d + 0.09, m)
+    hit = (r0 + 0.14, 0.375)
+    use = (hit[0] + hit_d + 0.10, 0.30)
+    inv = (r0, 0.615)
+    drop = (r0 + inv_d + 0.085, 0.64)
+    swap = (drop[0] + small_d + 0.085, 0.64)
+
+    def at(rb, d):
+        return anchored(right=rb[0], bottom=rb[1], w=d, h=d, aspect=aspect)
+
     act = [
-        button("n0va0b7n0020", "\u2191", anchored(right=jump_r, bottom=jump_b, w=jump_d, h=jump_d, aspect=aspect),
-               jump_d, jump_d, S_ACCENT, [key("GLFW_KEY_SPACE")], swipe=True),
-        button("n0va0b7n0021", "\u2193", anchored(right=jump_r + jump_d + 0.10, bottom=m, w=sneak_d, h=sneak_d, aspect=aspect),
-               sneak_d, sneak_d, S_LARGE, [key("GLFW_KEY_LEFT_SHIFT")], toggle=True),
-        button("n0va0b7n0022", "HIT", anchored(right=jump_r + 0.02, bottom=jump_b + jump_d + 0.05, w=hit_d, h=hit_d, aspect=aspect),
-               hit_d, hit_d, S_FROST, [launcher("GLFW_MOUSE_BUTTON_LEFT")], zh="攻击", penetrable=True),
-        button("n0va0b7n0023", "USE", anchored(right=jump_r + jump_d + 0.13, bottom=jump_b + sneak_d + 0.09, w=use_d, h=use_d, aspect=aspect),
-               use_d, use_d, S_FROST, [launcher("GLFW_MOUSE_BUTTON_RIGHT")], zh="使用", penetrable=True),
-        button("n0va0b7n0024", "INV", anchored(right=jump_r + 0.035, bottom=jump_b + jump_d + hit_d + 0.10, w=inv_d, h=inv_d, aspect=aspect),
-               inv_d, inv_d, S_FROST, [key("GLFW_KEY_E")], zh="背包"),
-        button("n0va0b7n0025", "DROP", anchored(right=jump_r + inv_d + 0.12, bottom=jump_b + jump_d + hit_d + 0.115, w=small_d, h=small_d, aspect=aspect),
-               small_d, small_d, S_SYS, [key("GLFW_KEY_Q")], zh="丢弃"),
-        button("n0va0b7n0026", "\u21c4", anchored(right=jump_r + inv_d + small_d + 0.20, bottom=jump_b + jump_d + hit_d + 0.115, w=small_d, h=small_d, aspect=aspect),
-               small_d, small_d, S_SYS, [key("GLFW_KEY_F")]),
+        button("n0va0b7n0020", "\u2191", at(jump, jump_d), jump_d, jump_d, S_ACCENT, [key("GLFW_KEY_SPACE")], swipe=True),
+        button("n0va0b7n0021", "\u2193", at(sneak, sneak_d), sneak_d, sneak_d, S_LARGE, [key("GLFW_KEY_LEFT_SHIFT")], toggle=True),
+        button("n0va0b7n0022", "HIT", at(hit, hit_d), hit_d, hit_d, S_FROST, [launcher("GLFW_MOUSE_BUTTON_LEFT")],
+               zh="攻击", penetrable=True),
+        button("n0va0b7n0023", "USE", at(use, use_d), use_d, use_d, S_FROST, [launcher("GLFW_MOUSE_BUTTON_RIGHT")],
+               zh="使用", penetrable=True),
+        button("n0va0b7n0024", "INV", at(inv, inv_d), inv_d, inv_d, S_FROST, [key("GLFW_KEY_E")], zh="背包"),
+        button("n0va0b7n0025", "DROP", at(drop, small_d), small_d, small_d, S_SYS, [key("GLFW_KEY_Q")], zh="丢弃"),
+        button("n0va0b7n0026", "\u21c4", at(swap, small_d), small_d, small_d, S_SYS, [key("GLFW_KEY_F")]),
     ]
 
     stick = 0.40
     move_stick = {
         "uuid": "n0va0j0y0001",
-        "position": anchored(left=m * 1.6, bottom=m * 1.4, w=stick, h=stick, aspect=aspect),
+        "position": anchored(left=SIDE_SAFE + 0.01, bottom=m * 1.4, w=stick, h=stick, aspect=aspect),
         "sizeType": "percentage", "sizeDp": 200.0, "sizePercentage": round(stick * 10000),
         "visibilityType": "in_game", "joystickStyleId": "a1f0n0va0010",
         "deadZoneRatio": 0.2, "lockThreshold": 0.35, "canLock": True, "triggerMode": "drag",
@@ -222,9 +254,10 @@ def build(aspect=REF_ASPECT):
         "info": {
             "name": text("Nova Phone"),
             "author": text("NovaLauncher"),
-            "description": text("Frosted phone layout: analog stick, thumb-reach jump/sneak/inventory. "
+            "description": text("Phone layout v2: analog stick, thumb-reach jump/sneak/inventory, top row below "
+                                "the status bar and clear of the F3 text. "
                                 "Original NovaLauncher layout for ZalithLauncher2's control editor."),
-            "versionCode": 1, "versionName": "1.0",
+            "versionCode": 2, "versionName": "2.0",
         },
         "layers": layers,
         "styles": STYLES,
@@ -236,7 +269,7 @@ def build(aspect=REF_ASPECT):
 # ---------------------------------------------------------------------------
 # Checks (mirror upstream's init { checkInRange(...) } plus references and overlaps)
 # ---------------------------------------------------------------------------
-def check(layout, aspect):
+def check(layout, aspect, strict=True):
     errs = []
     style_ids = {s["uuid"] for s in layout["styles"]}
     stick_ids = {s["uuid"] for s in layout["joystickStyles"]}
@@ -277,7 +310,7 @@ def check(layout, aspect):
                     errs.append(f"{b['text']['default']}: unknown layer {e['key']}")
             w, h = b["_geom"]
             x0 = p["x"] / 10000 * (W - w); y0 = p["y"] / 10000 * (1 - h)
-            boxes.append((b["text"]["default"], layer["visibilityType"], x0, y0, x0 + w, y0 + h))
+            boxes.append((b["text"]["default"], layer["uuid"], x0, y0, x0 + w, y0 + h))
         for j in layer.get("joystickButtons", []):
             uuids.append(j["uuid"])
             if j["joystickStyleId"] not in stick_ids: errs.append("stick style ref")
@@ -286,7 +319,7 @@ def check(layout, aspect):
             if j["sizePercentage"] < 2000: errs.append("stick below upstream minimum")
             w, h = j["_geom"]; p = j["position"]
             x0 = p["x"] / 10000 * (W - w); y0 = p["y"] / 10000 * (1 - h)
-            boxes.append(("STICK", layer["visibilityType"], x0, y0, x0 + w, y0 + h))
+            boxes.append(("STICK", layer["uuid"], x0, y0, x0 + w, y0 + h))
     if len(uuids) != len(set(uuids)):
         errs.append("duplicate uuid")
     for i in range(len(boxes)):
@@ -294,6 +327,38 @@ def check(layout, aspect):
             a, b = boxes[i], boxes[k]
             if a[2] < b[4] - 1e-6 and b[2] < a[4] - 1e-6 and a[3] < b[5] - 1e-6 and b[3] < a[5] - 1e-6:
                 errs.append(f"overlap at aspect {aspect:.2f}: {a[0]} / {b[0]}")
+    if not strict:
+        return errs
+    eps = 1e-3   # positions are rounded to 1/10000 of the free range
+    thumb = {L_ACT, L_MOVE}
+    for name, lid, x0, y0, x1, y1 in boxes:
+        if y0 < TOP_SAFE - eps:
+            errs.append(f"{name} at {aspect:.2f}: inside the status bar strip (top {y0:.3f} < {TOP_SAFE})")
+        if x0 < SIDE_SAFE - eps or x1 > W - SIDE_SAFE + eps:
+            errs.append(f"{name} at {aspect:.2f}: inside a side cutout zone")
+        if y0 < 0.30 and x0 < F3_CLEAR * W - eps:
+            errs.append(f"{name} at {aspect:.2f}: covers the F3 text area (x {x0 / W:.2f} of width < {F3_CLEAR})")
+
+    def gap(a, b):
+        if a[1] in thumb and b[1] in thumb:   # circles (borderRadius 100 / round stick)
+            ca = ((a[2] + a[4]) / 2, (a[3] + a[5]) / 2); cb = ((b[2] + b[4]) / 2, (b[3] + b[5]) / 2)
+            d = ((ca[0] - cb[0]) ** 2 + (ca[1] - cb[1]) ** 2) ** 0.5
+            return d - (a[4] - a[2]) / 2 - (b[4] - b[2]) / 2
+        dx = max(b[2] - a[4], a[2] - b[4], 0.0); dy = max(b[3] - a[5], a[3] - b[5], 0.0)
+        return (dx * dx + dy * dy) ** 0.5
+    for i in range(len(boxes)):
+        for k in range(i + 1, len(boxes)):
+            a, b = boxes[i], boxes[k]
+            g = gap(a, b)
+            need = MIN_GAP if (a[1] in thumb and b[1] in thumb) else 0.03
+            if g < need - eps:
+                errs.append(f"{a[0]} / {b[0]} at {aspect:.2f}: gap {g:.3f} < {need}")
+    # HIT is the button players mis-hit: keep it clearly apart from INV and JUMP.
+    by = {bx[0]: bx for bx in boxes}
+    for other in ("INV", "\u2191"):
+        g = gap(by["HIT"], by[other])
+        if g < 0.10 - eps:
+            errs.append(f"HIT / {other} at {aspect:.2f}: gap {g:.3f} < 0.10")
     return errs
 
 
@@ -308,16 +373,17 @@ def strip(o):
 def main():
     layout = build()
     errs = []
-    for aspect in (16 / 9, 20 / 9, 2.4):
-        # Positions are fixed for the 20:9 reference; check how they land on other phones.
-        errs += check(layout, aspect)
+    # Positions are fixed for the 20:9 reference; check how they land on other phones:
+    # full checks (overlap, status bar, side cutout, F3 area, spacing) at 20:9 and 2.4:1,
+    # plus a no-overlap check on older 16:9 phones.
+    errs += check(layout, 20 / 9) + check(layout, 2.4) + check(layout, 16 / 9, strict=False)
     if errs:
         print("layout check FAILED:\n  " + "\n  ".join(errs), file=sys.stderr)
         sys.exit(1)
     data = json.dumps(strip(layout), indent=2, ensure_ascii=False) + "\n"
     with open(OUT, "w", encoding="utf-8", newline="\n") as fp:
         fp.write(data)
-    print(f"wrote {OUT} ({len(data)} bytes); checks passed at 16:9, 20:9 and 2.4:1")
+    print(f"wrote {OUT} ({len(data)} bytes); checks passed at 20:9 and 2.4:1 (overlap also at 16:9)")
 
 
 if __name__ == "__main__":
